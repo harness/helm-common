@@ -65,6 +65,51 @@ All resources are rendered automatically by a single `renderIngress` call when `
 |----------|-------------|-------------|-----------------|
 | **BackendTLSPolicy** | `gateway.networking.k8s.io/v1alpha3` | TLS config for gateway-to-backend connections | `ingress.backendTLSPolicies` |
 
+## Istio Gateway API
+
+The Istio route templates are independent of the Envoy Gateway templates. Enable them with `global.istio.gatewayAPI.enabled` and invoke `harnesscommon.v2.renderIstioGatewayAPI` from a separate chart template. They can render alone or alongside `harnesscommon.v1.renderIngress`; the existing ingress template is unchanged.
+
+```yaml
+# templates/istio-gateway.yaml
+{{- include "harnesscommon.v2.renderIstioGatewayAPI" (dict "ctx" $) }}
+```
+
+```yaml
+global:
+  gatewayAPI:
+    enabled: true                 # Optional: render the existing Envoy routes too.
+    parentRef:
+      name: envoy-gateway
+  istio:
+    gatewayAPI:
+      enabled: true
+      parentRef:
+        name: istio-gateway
+        namespace: gateway-system
+```
+
+The aggregate helper renders Istio HTTPRoute, GRPCRoute, TCPRoute, TLSRoute, and UDPRoute resources. Every Istio route name receives an `-istio` suffix to prevent collisions during parallel rendering. Use `istioGatewayAPI` on an HTTP ingress object for Istio-specific headers, backend ports, host overrides, and additional hostnames. Use `istioParentRef` on gRPC/TCP/TLS/UDP route definitions to override the Istio parent reference independently.
+
+Nginx `rewrite-target` annotations and Istio `upstreamHostOverride` values are implemented with an Istio `EnvoyFilter` per HTTPRoute chunk. Each filter targets `global.istio.gatewayAPI.parentRef` and is rendered in the parent Gateway's namespace. A parent Gateway reference is therefore required to render these filters.
+
+### Istio nginx timeout and body-size annotations
+
+The independent Istio renderer handles these annotations directly on each HTTP ingress object:
+
+| Annotation | Istio rendering |
+|------------|-----------------|
+| `nginx.ingress.kubernetes.io/proxy-read-timeout` | `HTTPRoute` `timeouts.backendRequest` |
+| `nginx.ingress.kubernetes.io/proxy-send-timeout` | `HTTPRoute` `timeouts.request` |
+| `nginx.ingress.kubernetes.io/proxy-connect-timeout` | Gateway `EnvoyFilter` setting `connect_timeout` on each distinct backend cluster |
+| `nginx.ingress.kubernetes.io/proxy-body-size` | Per-route Lua `EnvoyFilter` returning HTTP 413 above the limit |
+| `nginx.ingress.kubernetes.io/client-max-body-size` | Same as `proxy-body-size`; takes precedence when both are set |
+
+Timeout annotation values are numbers of seconds. Body sizes accept bytes or the `k`, `m`, and `g` suffixes and are converted to bytes. A body size of `0` disables the limit. The body-size filter counts streamed request chunks without buffering the complete request; its default script is a no-op for routes that do not have the annotation.
+
+When both timeout annotations are present, `timeouts.request` is raised to `timeouts.backendRequest` if necessary because Gateway API requires the request timeout to be at least the backend timeout. Connect timeout is cluster-scoped, so all routes using that backend cluster share it; do not configure conflicting values for the same backend.
+
+When `nginx.ingress.kubernetes.io/configuration-snippet` or `nginx.ingress.kubernetes.io/server-snippet` is present, the Istio renderer prints an `ISTIO GATEWAY API MIGRATION SUGGESTION` comment. Like the Envoy migration helper, it does not parse or apply arbitrary nginx configuration. Header directives are pointed to `istioGatewayAPI.requestHeaders`, and timeout directives are pointed to the supported timeout annotations; other directives require an explicit HTTPRoute or EnvoyFilter equivalent.
+
 ## gRPC Support
 
 **A single Envoy Gateway handles both HTTP and gRPC traffic.** You do NOT need a separate gateway for gRPC. There are two approaches:
@@ -553,8 +598,8 @@ ingress:
 
 **A major design goal is configuration reuse**: The GatewayAPI templates reuse existing `ingress.objects` configuration. This means:
 
-✅ **No configuration duplication** - Define routing rules once in `ingress.objects`  
-✅ **Smooth migration** - Enable GatewayAPI alongside existing Ingress with minimal changes  
+✅ **No configuration duplication** - Define routing rules once in `ingress.objects`
+✅ **Smooth migration** - Enable GatewayAPI alongside existing Ingress with minimal changes
 ✅ **Guided migration** - Migration suggestions show you exactly what to configure
 
 ### Auto-Handled Annotations
@@ -609,7 +654,7 @@ global:
       annotations:
         # These annotations apply to both Ingress and HTTPRoute
         cert-manager.io/cluster-issuer: letsencrypt-prod
-      
+
   gatewayAPI:
     enabled: true
     # Reference to the parent Gateway resource
@@ -1091,6 +1136,14 @@ global:
 | `parentRef.sectionName` | string | `""` | Specific listener name on the Gateway (optional) |
 | `parentRef.port` | int | - | Specific port on the Gateway (optional) |
 
+### global.istio.gatewayAPI
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `enabled` | bool | `false` | Enable the independent Istio route templates |
+| `parentRef` | object | `{}` | Parent Gateway reference for Istio routes; supports name/namespace/sectionName/port |
+| `httpRoute` | object | `{}` | Istio-specific defaults; supports the same header, upstreamHostOverride, and additionalHostnames fields as `global.gatewayAPI.httpRoute` |
+
 ### global.gatewayAPI.policies.backendTraffic
 
 | Parameter | Type | Default | Description |
@@ -1188,6 +1241,7 @@ Notes:
 | `gatewayAPI.responseHeaders` | object | Per-route response headers (set/add/remove) |
 | `gatewayAPI.upstreamHostOverride` | string | Per-route Host header override |
 | `gatewayAPI.additionalHostnames` | array | Per-route additional hostnames |
+| `istioGatewayAPI` | object | Independent Istio HTTPRoute headers, backend port, upstreamHostOverride, and additionalHostnames |
 | `paths` | array | List of path configurations with backend service references |
 | `paths[].path` | string | Path value for routing (supports template rendering; regex or segment prefix depending on `pathType`) |
 | `paths[].pathType` | string | Ingress-spec path type. Only `Prefix` is honored — maps to HTTPRoute `PathPrefix` and overrides the `use-regex` annotation. Omit to fall back to the annotation branch (`RegularExpression` when `nginx.ingress.kubernetes.io/use-regex: "true"`) or the default `RegularExpression`. |

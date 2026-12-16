@@ -199,6 +199,28 @@ global:
       additionalHostnames: []
         # - "*.alias.example.io"
         # - "alias-staging.example.io"
+
+  # Independent Istio Gateway API routes. These can render alongside global.gatewayAPI.
+  istio:
+    gatewayAPI:
+      enabled: false
+      parentRef:
+        name: ""
+        namespace: ""
+        sectionName: ""
+        port:
+      httpRoute:
+        requestHeaders:
+          set: []
+          add: []
+          remove: []
+        responseHeaders:
+          set: []
+          add: []
+          remove: []
+        upstreamHostOverride: ""
+        additionalHostnames: []
+
   # Used by nginx ingress and gateway-api -- both templates can be
   # used in tandem allowing for swapping between what is being used
   # by changing target destination in global gateway.

@@ -1,0 +1,274 @@
+suite: Istio Gateway API HTTPRoute and EnvoyFilter (harnesscommon.v2.renderIstioHTTPRoute)
+values:
+  - ../values.yaml
+  - ../ci-values/gateway-istio.yaml
+templates:
+  - ingress.yaml
+  - istio-gateway.yaml
+release:
+  name: harness-common-test
+  namespace: default
+tests:
+  - it: renders a standard HTTPRoute with header filters and no Envoy extensionRef
+    documentSelector:
+      path: metadata.name
+      value: api-routes-istio
+    asserts:
+      - isKind:
+          of: HTTPRoute
+      - equal:
+          path: apiVersion
+          value: gateway.networking.k8s.io/v1
+      - equal:
+          path: spec.parentRefs[0].name
+          value: istio-gateway
+      - equal:
+          path: spec.parentRefs[0].namespace
+          value: gateway-system
+      - equal:
+          path: spec.rules[0].matches[0].path.type
+          value: RegularExpression
+      - equal:
+          path: spec.rules[0].filters[0].type
+          value: RequestHeaderModifier
+      - equal:
+          path: spec.rules[0].filters[0].requestHeaderModifier.set[0].name
+          value: x-script-name
+      - equal:
+          path: spec.rules[0].filters[0].requestHeaderModifier.set[0].value
+          value: /istio
+      - equal:
+          path: spec.rules[0].filters[1].type
+          value: ResponseHeaderModifier
+      - notExists:
+          path: spec.rules[0].filters[2]
+      - equal:
+          path: spec.rules[0].timeouts.backendRequest
+          value: 300s
+      - equal:
+          path: spec.rules[0].timeouts.request
+          value: 600s
+      - equal:
+          path: spec.rules[1].backendRefs[0].name
+          value: platform-service
+      - equal:
+          path: spec.rules[1].backendRefs[0].port
+          value: 9090
+
+  - it: applies proxy-connect-timeout once per distinct upstream cluster
+    documentSelector:
+      path: metadata.name
+      value: api-routes-istio-connect-timeout
+    asserts:
+      - isKind:
+          of: EnvoyFilter
+      - equal:
+          path: spec.configPatches[0].applyTo
+          value: CLUSTER
+      - equal:
+          path: spec.configPatches[0].match.cluster.service
+          value: api-service.default.svc.cluster.local
+      - equal:
+          path: spec.configPatches[0].match.cluster.portNumber
+          value: 8080
+      - equal:
+          path: spec.configPatches[0].patch.value.connect_timeout
+          value: 30s
+      - equal:
+          path: spec.configPatches[1].match.cluster.service
+          value: platform-service.default.svc.cluster.local
+      - equal:
+          path: spec.configPatches[1].match.cluster.portNumber
+          value: 9090
+
+  - it: enforces client-max-body-size per route when both body annotations are present
+    documentSelector:
+      path: metadata.name
+      value: api-routes-istio-body-size
+    asserts:
+      - isKind:
+          of: EnvoyFilter
+      - equal:
+          path: spec.configPatches[0].applyTo
+          value: HTTP_FILTER
+      - equal:
+          path: spec.configPatches[0].patch.value.name
+          value: harness.nginx.body_size.api-routes-istio
+      - lengthEqual:
+          path: spec.configPatches
+          count: 3
+      - matchRegex:
+          path: spec.configPatches[1].patch.value.typed_per_filter_config["harness.nginx.body_size.api-routes-istio"].source_code.inline_string
+          pattern: "max_bytes = 2097152"
+      - matchRegex:
+          path: spec.configPatches[1].patch.value.typed_per_filter_config["harness.nginx.body_size.api-routes-istio"].source_code.inline_string
+          pattern: "request_handle:bodyChunks\\(\\)"
+
+  - it: converts proxy-body-size mebibytes and applies it to the plain route
+    documentSelector:
+      path: metadata.name
+      value: plain-route-istio-body-size
+    asserts:
+      - isKind:
+          of: EnvoyFilter
+      - lengthEqual:
+          path: spec.configPatches
+          count: 2
+      - matchRegex:
+          path: spec.configPatches[1].patch.value.typed_per_filter_config["harness.nginx.body_size.plain-route-istio"].source_code.inline_string
+          pattern: "max_bytes = 1048576"
+
+  - it: patches each generated Istio route with its regex rewrite and literal host override
+    documentSelector:
+      path: metadata.name
+      value: api-routes-istio-filter
+    asserts:
+      - isKind:
+          of: EnvoyFilter
+      - equal:
+          path: apiVersion
+          value: networking.istio.io/v1alpha3
+      - equal:
+          path: metadata.namespace
+          value: gateway-system
+      - equal:
+          path: metadata.labels["app.kubernetes.io/part-of"]
+          value: gateway-test
+      - equal:
+          path: metadata.annotations["harness.io/test"]
+          value: istio
+      - equal:
+          path: spec.targetRefs[0].kind
+          value: Gateway
+      - equal:
+          path: spec.targetRefs[0].name
+          value: istio-gateway
+      - lengthEqual:
+          path: spec.configPatches
+          count: 2
+      - equal:
+          path: spec.configPatches[0].match.routeConfiguration.vhost.route.name
+          value: default.api-routes-istio.0
+      - equal:
+          path: spec.configPatches[0].patch.value.route.host_rewrite_literal
+          value: istio.internal.example.com
+      - equal:
+          path: spec.configPatches[0].patch.value.route.regex_rewrite.pattern.regex
+          value: /api(/|$)(.*)
+      - equal:
+          path: spec.configPatches[0].patch.value.route.regex_rewrite.substitution
+          value: /\2
+      - equal:
+          path: spec.configPatches[1].match.routeConfiguration.vhost.route.name
+          value: default.api-routes-istio.1
+      - equal:
+          path: spec.configPatches[1].patch.value.route.regex_rewrite.pattern.regex
+          value: /platform(/|$)(.*)
+
+  - it: leaves routes without rewrites or headers free of HTTPRoute filters
+    documentSelector:
+      path: metadata.name
+      value: plain-route-istio
+    asserts:
+      - isKind:
+          of: HTTPRoute
+      - notExists:
+          path: spec.rules[0].filters
+      - equal:
+          path: spec.rules[0].matches[0].path.type
+          value: PathPrefix
+      - equal:
+          path: spec.rules[0].backendRefs[0].name
+          value: health-service
+
+  - it: keeps the original Envoy HTTPRoute and extensionRef in the same render
+    documentSelector:
+      path: metadata.name
+      value: api-routes
+    asserts:
+      - isKind:
+          of: HTTPRoute
+      - equal:
+          path: spec.parentRefs[0].name
+          value: envoy-gateway
+      - equal:
+          path: spec.parentRefs[0].namespace
+          value: envoy-system
+      - equal:
+          path: spec.rules[0].filters[2].type
+          value: ExtensionRef
+      - equal:
+          path: spec.rules[0].filters[2].extensionRef.kind
+          value: HTTPRouteFilter
+
+  - it: renders Istio routes when Envoy Gateway API is disabled
+    set:
+      global.gatewayAPI.enabled: false
+    documentSelector:
+      path: metadata.name
+      value: api-routes-istio
+    asserts:
+      - isKind:
+          of: HTTPRoute
+      - equal:
+          path: spec.parentRefs[0].name
+          value: istio-gateway
+
+  - it: renders the independent Istio GRPCRoute
+    documentSelector:
+      path: metadata.name
+      value: grpc-api-istio
+    asserts:
+      - isKind:
+          of: GRPCRoute
+      - equal:
+          path: spec.parentRefs[0].name
+          value: istio-gateway
+      - equal:
+          path: spec.parentRefs[0].sectionName
+          value: grpc-istio
+      - equal:
+          path: spec.rules[0].matches[0].method.service
+          value: example.GrpcService
+
+  - it: renders the independent Istio TCPRoute
+    documentSelector:
+      path: metadata.name
+      value: tcp-api-istio
+    asserts:
+      - isKind:
+          of: TCPRoute
+      - equal:
+          path: spec.parentRefs[0].sectionName
+          value: tcp-istio
+      - equal:
+          path: spec.rules[0].backendRefs[0].port
+          value: 5432
+
+  - it: renders the independent Istio TLSRoute
+    documentSelector:
+      path: metadata.name
+      value: tls-api-istio
+    asserts:
+      - isKind:
+          of: TLSRoute
+      - equal:
+          path: spec.parentRefs[0].sectionName
+          value: tls-istio
+      - equal:
+          path: spec.hostnames[0]
+          value: tls.example.com
+
+  - it: renders the independent Istio UDPRoute
+    documentSelector:
+      path: metadata.name
+      value: udp-api-istio
+    asserts:
+      - isKind:
+          of: UDPRoute
+      - equal:
+          path: spec.parentRefs[0].sectionName
+          value: udp-istio
+      - equal:
+          path: spec.rules[0].backendRefs[0].port
+          value: 53
