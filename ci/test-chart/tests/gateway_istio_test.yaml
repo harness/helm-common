@@ -10,6 +10,7 @@ release:
   namespace: default
 tests:
   - it: renders a standard HTTPRoute with header filters and no Envoy extensionRef
+    template: istio-gateway.yaml
     documentSelector:
       path: metadata.name
       value: api-routes-istio
@@ -56,6 +57,7 @@ tests:
           value: 9090
 
   - it: applies proxy-connect-timeout once per distinct upstream cluster
+    template: istio-gateway.yaml
     documentSelector:
       path: metadata.name
       value: api-routes-istio-connect-timeout
@@ -82,6 +84,7 @@ tests:
           value: 9090
 
   - it: enforces client-max-body-size per route when both body annotations are present
+    template: istio-gateway.yaml
     documentSelector:
       path: metadata.name
       value: api-routes-istio-body-size
@@ -105,6 +108,7 @@ tests:
           pattern: "request_handle:bodyChunks\\(\\)"
 
   - it: converts proxy-body-size mebibytes and applies it to the plain route
+    template: istio-gateway.yaml
     documentSelector:
       path: metadata.name
       value: plain-route-istio-body-size
@@ -119,6 +123,7 @@ tests:
           pattern: "max_bytes = 1048576"
 
   - it: patches each generated Istio route with its regex rewrite and literal host override
+    template: istio-gateway.yaml
     documentSelector:
       path: metadata.name
       value: api-routes-istio-filter
@@ -166,6 +171,7 @@ tests:
           value: /platform(/|$)(.*)
 
   - it: leaves routes without rewrites or headers free of HTTPRoute filters
+    template: istio-gateway.yaml
     documentSelector:
       path: metadata.name
       value: plain-route-istio
@@ -182,6 +188,7 @@ tests:
           value: health-service
 
   - it: keeps the original Envoy HTTPRoute and extensionRef in the same render
+    template: ingress.yaml
     documentSelector:
       path: metadata.name
       value: api-routes
@@ -202,6 +209,7 @@ tests:
           value: HTTPRouteFilter
 
   - it: renders Istio routes when Envoy Gateway API is disabled
+    template: istio-gateway.yaml
     set:
       global.gatewayAPI.enabled: false
     documentSelector:
@@ -215,6 +223,7 @@ tests:
           value: istio-gateway
 
   - it: renders the independent Istio GRPCRoute
+    template: istio-gateway.yaml
     documentSelector:
       path: metadata.name
       value: grpc-api-istio
@@ -232,6 +241,7 @@ tests:
           value: example.GrpcService
 
   - it: renders the independent Istio TCPRoute
+    template: istio-gateway.yaml
     documentSelector:
       path: metadata.name
       value: tcp-api-istio
@@ -246,6 +256,7 @@ tests:
           value: 5432
 
   - it: renders the independent Istio TLSRoute
+    template: istio-gateway.yaml
     documentSelector:
       path: metadata.name
       value: tls-api-istio
@@ -260,6 +271,7 @@ tests:
           value: tls.example.com
 
   - it: renders the independent Istio UDPRoute
+    template: istio-gateway.yaml
     documentSelector:
       path: metadata.name
       value: udp-api-istio
@@ -274,6 +286,7 @@ tests:
           value: 53
 
   - it: renders an Istio v1 BackendTLSPolicy with a CA and named Service port
+    template: istio-gateway.yaml
     documentSelector:
       path: metadata.name
       value: shared-backend-tls-istio
@@ -306,6 +319,7 @@ tests:
           value: Secret
 
   - it: renders an Istio ServiceEntry BackendTLSPolicy with system trust
+    template: istio-gateway.yaml
     documentSelector:
       path: metadata.name
       value: external-backend-tls-istio
@@ -331,6 +345,7 @@ tests:
           path: spec.validation.caCertificateRefs
 
   - it: keeps the Envoy BackendTLSPolicy unchanged in the parallel render
+    template: ingress.yaml
     documentSelector:
       path: metadata.name
       value: envoy-backend-tls
