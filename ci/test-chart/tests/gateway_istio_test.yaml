@@ -272,3 +272,77 @@ tests:
       - equal:
           path: spec.rules[0].backendRefs[0].port
           value: 53
+
+  - it: renders an Istio v1 BackendTLSPolicy with a CA and named Service port
+    documentSelector:
+      path: metadata.name
+      value: shared-backend-tls-istio
+    asserts:
+      - isKind:
+          of: BackendTLSPolicy
+      - equal:
+          path: apiVersion
+          value: gateway.networking.k8s.io/v1
+      - equal:
+          path: spec.targetRefs[0].group
+          value: ""
+      - equal:
+          path: spec.targetRefs[0].kind
+          value: Service
+      - equal:
+          path: spec.targetRefs[0].name
+          value: istio-api-service
+      - equal:
+          path: spec.targetRefs[0].sectionName
+          value: https
+      - equal:
+          path: spec.validation.hostname
+          value: istio-api-service.default.svc.cluster.local
+      - equal:
+          path: spec.validation.caCertificateRefs[0].name
+          value: istio-backend-ca
+      - equal:
+          path: spec.validation.caCertificateRefs[0].kind
+          value: Secret
+
+  - it: renders an Istio ServiceEntry BackendTLSPolicy with system trust
+    documentSelector:
+      path: metadata.name
+      value: external-backend-tls-istio
+    asserts:
+      - isKind:
+          of: BackendTLSPolicy
+      - equal:
+          path: apiVersion
+          value: gateway.networking.k8s.io/v1
+      - equal:
+          path: spec.targetRefs[0].group
+          value: networking.istio.io
+      - equal:
+          path: spec.targetRefs[0].kind
+          value: ServiceEntry
+      - equal:
+          path: spec.targetRefs[0].sectionName
+          value: http-port
+      - equal:
+          path: spec.validation.wellKnownCACertificates
+          value: System
+      - notExists:
+          path: spec.validation.caCertificateRefs
+
+  - it: keeps the Envoy BackendTLSPolicy unchanged in the parallel render
+    documentSelector:
+      path: metadata.name
+      value: envoy-backend-tls
+    asserts:
+      - isKind:
+          of: BackendTLSPolicy
+      - equal:
+          path: apiVersion
+          value: gateway.networking.k8s.io/v1alpha3
+      - equal:
+          path: spec.targetRefs[0].name
+          value: envoy-api-service
+      - equal:
+          path: spec.targetRefs[0].sectionName
+          value: "8443"

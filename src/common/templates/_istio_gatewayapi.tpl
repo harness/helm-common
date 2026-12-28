@@ -9,6 +9,7 @@ USAGE:
 {{- include "harnesscommon.v2.renderIstioHTTPRoute" . }}
 {{- include "harnesscommon.v2.renderIstioBodySize" . }}
 {{- include "harnesscommon.v2.renderIstioConnectTimeout" . }}
+{{- include "harnesscommon.v2.renderIstioBackendTLSPolicy" . }}
 {{- include "harnesscommon.v2.renderIstioGRPCRoute" . }}
 {{- include "harnesscommon.v2.renderIstioTCPRoute" . }}
 {{- include "harnesscommon.v2.renderIstioTLSRoute" . }}

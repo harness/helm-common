@@ -205,7 +205,7 @@ global:
     gatewayAPI:
       enabled: false
       parentRef:
-        name: ""
+        name: istio-routing-gateway
         namespace: ""
         sectionName: ""
         port:

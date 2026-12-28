@@ -88,7 +88,7 @@ global:
         namespace: gateway-system
 ```
 
-The aggregate helper renders Istio HTTPRoute, GRPCRoute, TCPRoute, TLSRoute, and UDPRoute resources. Every Istio route name receives an `-istio` suffix to prevent collisions during parallel rendering. Use `istioGatewayAPI` on an HTTP ingress object for Istio-specific headers, backend ports, host overrides, and additional hostnames. Use `istioParentRef` on gRPC/TCP/TLS/UDP route definitions to override the Istio parent reference independently.
+The aggregate helper renders Istio HTTPRoute, GRPCRoute, TCPRoute, TLSRoute, UDPRoute, and BackendTLSPolicy resources. Every Istio route and policy name receives an `-istio` suffix to prevent collisions during parallel rendering. Use `istioGatewayAPI` on an HTTP ingress object for Istio-specific headers, backend ports, host overrides, and additional hostnames. Use `istioParentRef` on gRPC/TCP/TLS/UDP route definitions to override the Istio parent reference independently.
 
 Nginx `rewrite-target` annotations and Istio `upstreamHostOverride` values are implemented with an Istio `EnvoyFilter` per HTTPRoute chunk. Each filter targets `global.istio.gatewayAPI.parentRef` and is rendered in the parent Gateway's namespace. A parent Gateway reference is therefore required to render these filters.
 
@@ -108,7 +108,19 @@ Timeout annotation values are numbers of seconds. Body sizes accept bytes or the
 
 When both timeout annotations are present, `timeouts.request` is raised to `timeouts.backendRequest` if necessary because Gateway API requires the request timeout to be at least the backend timeout. Connect timeout is cluster-scoped, so all routes using that backend cluster share it; do not configure conflicting values for the same backend.
 
-When `nginx.ingress.kubernetes.io/configuration-snippet` or `nginx.ingress.kubernetes.io/server-snippet` is present, the Istio renderer prints an `ISTIO GATEWAY API MIGRATION SUGGESTION` comment. Like the Envoy migration helper, it does not parse or apply arbitrary nginx configuration. Header directives are pointed to `istioGatewayAPI.requestHeaders`, and timeout directives are pointed to the supported timeout annotations; other directives require an explicit HTTPRoute or EnvoyFilter equivalent.
+The Istio renderer prints an `ISTIO GATEWAY API MIGRATION SUGGESTION` comment for annotations that require explicit configuration. These suggestions are comments only and do not create policies or modify routes automatically.
+
+| Annotation | Migration guidance |
+|------------|--------------------|
+| `nginx.ingress.kubernetes.io/upstream-vhost` | Per-object `istioGatewayAPI.upstreamHostOverride` |
+| `nginx.ingress.kubernetes.io/server-alias` | Per-object `istioGatewayAPI.additionalHostnames`; whitespace-separated aliases are listed separately, with a warning that nginx regex aliases are unsupported |
+| `nginx.ingress.kubernetes.io/backend-protocol: HTTPS` | An `istioBackendTLSPolicies` example with named Service port and certificate validation placeholders |
+| Other `backend-protocol` values | Protocol-compatible Service and route configuration, including native GRPCRoute and HTTP/2 cleartext guidance |
+| `nginx.ingress.kubernetes.io/whitelist-source-range` | A separate Gateway-scoped `AuthorizationPolicy` example using `remoteIpBlocks` |
+| `nginx.ingress.kubernetes.io/configuration-snippet` | `istioGatewayAPI.requestHeaders` for header directives; other directives require an explicit HTTPRoute or EnvoyFilter equivalent |
+| `nginx.ingress.kubernetes.io/server-snippet` | Supported timeout annotations where applicable; arbitrary nginx configuration is not parsed or applied |
+
+The allowlist example is deliberately Gateway-scoped, so review its effect on every route attached to that Gateway. `remoteIpBlocks` uses X-Forwarded-For or PROXY protocol and requires correct `gatewayTopology.numTrustedProxies` configuration. Use `ipBlocks` instead when matching the direct packet source address, such as with `externalTrafficPolicy: Local`. Review interactions with other ALLOW policies before applying the example.
 
 ## gRPC Support
 
@@ -1302,6 +1314,80 @@ Notes:
 | `validation.hostname` | string | Expected backend certificate hostname (required) |
 | `validation.caCertificateRefs` | array | CA certificate references (name, optional group/kind) |
 | `validation.wellKnownCACertificates` | string | Use system trust store: `"System"` |
+
+### ingress.istioBackendTLSPolicies
+
+The independent Istio helper renders `gateway.networking.k8s.io/v1` BackendTLSPolicy resources from this separate list, allowing Envoy and Istio policies to be configured independently during parallel rendering. Policy names receive an `-istio` suffix.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `name` | string | Base policy name (optional, auto-generated as `<chart>-backend-tls-<index>-istio`) |
+| `annotations` | object | Custom annotations |
+| `targetRef.group` | string | Target API group; defaults to `""`. Use `networking.istio.io` for a ServiceEntry |
+| `targetRef.kind` | string | Target kind; defaults to `Service`. Istio also supports `ServiceEntry` |
+| `targetRef.name` | string | Target Service or ServiceEntry name (required) |
+| `targetRef.sectionName` | string | Optional Service **port name**, not a numeric port; for a ServiceEntry, its port name |
+| `validation.hostname` | string | Expected backend certificate hostname (required) |
+| `validation.caCertificateRefs` | array | CA certificate references (name, optional group/kind) |
+| `validation.wellKnownCACertificates` | string | Use system trust store: `"System"` |
+
+```yaml
+ingress:
+  istioBackendTLSPolicies:
+    - name: api-backend-tls
+      targetRef:
+        name: api-service
+        sectionName: https
+      validation:
+        hostname: api-service.default.svc.cluster.local
+        caCertificateRefs:
+          - name: backend-ca-cert
+            kind: Secret
+```
+
+#### Envoy compatibility and named Service ports
+
+Both helpers configure TLS origination from the Gateway to the backend and support CA certificate references and the system trust store. Their API versions and port-selection values differ:
+
+| Behavior | Envoy helper | Istio helper |
+|----------|--------------|--------------|
+| API version | `gateway.networking.k8s.io/v1alpha3` | `gateway.networking.k8s.io/v1` |
+| Values list | `ingress.backendTLSPolicies` | `ingress.istioBackendTLSPolicies` |
+| Port selection | `targetRef.port`, rendered as `sectionName` | `targetRef.sectionName`, containing the Service or ServiceEntry **port name** |
+| Target types | Service | Service or ServiceEntry |
+| Policy name | Unchanged | `-istio` suffix appended |
+
+For an Istio port-specific policy, the `sectionName` must match the name in the Service, not its numeric port:
+
+```yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: api-service
+spec:
+  ports:
+    - name: https
+      port: 8443
+```
+
+Use `sectionName: https` with this Service. Do not use `sectionName: "8443"` unless `8443` is actually the port name. Omit `sectionName` to apply the policy to the whole Service.
+
+#### Istio hostname validation
+
+With Istio 1.32.2, `validation.hostname` is used for SNI, but backend certificate hostname verification is controlled by the istiod `ENABLE_GATEWAY_API_TLS_HOSTNAME_VALIDATION` environment variable. It defaults to `false`: a certificate signed by the configured CA can be accepted without matching `validation.hostname`. To require the backend certificate to be valid for that hostname, enable it in the Istio gateway chart:
+
+```yaml
+istioConfiguration:
+  pilot:
+    env:
+      ENABLE_GATEWAY_API_TLS_HOSTNAME_VALIDATION: "true"
+```
+
+Enable this setting for hostname-validation behavior consistent with the Gateway API specification.
+
+#### Parallel Envoy and Istio policies
+
+The separate values lists prevent one helper from automatically duplicating the other helper's configuration. They do not isolate the resulting resources from Gateway controllers: BackendTLSPolicy is a standard Gateway API resource, and both controllers can observe it. Avoid creating competing policies for the same Service or ServiceEntry and `sectionName`. Distinct policy names and the `-istio` suffix prevent Kubernetes name collisions, but do not prevent target conflicts.
 
 ## Migration Example with Suggestions
 

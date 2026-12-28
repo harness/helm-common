@@ -127,3 +127,30 @@ ingress:
         - backendRefs:
             - name: udp-service
               port: 53
+  backendTLSPolicies:
+    - name: envoy-backend-tls
+      targetRef:
+        name: envoy-api-service
+        port: 8443
+      validation:
+        hostname: envoy-api-service.default.svc.cluster.local
+        caCertificateRefs:
+          - name: envoy-backend-ca
+  istioBackendTLSPolicies:
+    - name: shared-backend-tls
+      targetRef:
+        name: istio-api-service
+        sectionName: https
+      validation:
+        hostname: istio-api-service.default.svc.cluster.local
+        caCertificateRefs:
+          - name: istio-backend-ca
+    - name: external-backend-tls
+      targetRef:
+        group: networking.istio.io
+        kind: ServiceEntry
+        name: external-service
+        sectionName: http-port
+      validation:
+        hostname: external.example.com
+        wellKnownCACertificates: System

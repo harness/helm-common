@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.11.0] - 2026-12-28
+
+### Added
+- **Independent Istio Gateway API route and backend TLS templates**: `harnesscommon.v2.renderIstioGatewayAPI` renders HTTPRoute, GRPCRoute, TCPRoute, TLSRoute, and UDPRoute resources from `global.istio.gatewayAPI` values, plus Gateway API `v1` BackendTLSPolicy resources from `ingress.istioBackendTLSPolicies`. Istio backend TLS policies support named Service ports, ServiceEntry targets, CA references, and system trust. The helpers are separate from the existing Envoy Gateway templates and can render alongside them; Istio resource names receive an `-istio` suffix to avoid collisions. HTTPRoute regex rewrites and upstream host overrides use Istio `EnvoyFilter` resources, including 16-rule chunking support. Enable with `global.istio.gatewayAPI.enabled`; existing charts and Envoy renders are unchanged unless the new helper is explicitly included.
+
+- **Istio nginx migration guidance**: the Istio migration helper now prints explicit configuration suggestions for `upstream-vhost`, `server-alias`, `backend-protocol`, and `whitelist-source-range`, alongside the existing snippet guidance. Suggestions remain review-only comments and are not applied automatically.
+
 ## [1.10.4] - 2026-11-17
 
 ### Added
