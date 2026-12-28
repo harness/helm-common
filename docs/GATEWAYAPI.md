@@ -101,10 +101,18 @@ The independent Istio renderer handles these annotations directly on each HTTP i
 | `nginx.ingress.kubernetes.io/proxy-read-timeout` | `HTTPRoute` `timeouts.backendRequest` |
 | `nginx.ingress.kubernetes.io/proxy-send-timeout` | `HTTPRoute` `timeouts.request` |
 | `nginx.ingress.kubernetes.io/proxy-connect-timeout` | Gateway `EnvoyFilter` setting `connect_timeout` on each distinct backend cluster |
-| `nginx.ingress.kubernetes.io/proxy-body-size` | Per-route Lua `EnvoyFilter` returning HTTP 413 above the limit |
+| `nginx.ingress.kubernetes.io/proxy-body-size` | Per-route native Envoy buffer filter returning HTTP 413 above the limit |
 | `nginx.ingress.kubernetes.io/client-max-body-size` | Same as `proxy-body-size`; takes precedence when both are set |
 
-Timeout annotation values are numbers of seconds. Body sizes accept bytes or the `k`, `m`, and `g` suffixes and are converted to bytes. A body size of `0` disables the limit. The body-size filter counts streamed request chunks without buffering the complete request; its default script is a no-op for routes that do not have the annotation.
+Timeout annotation values are numbers of seconds. Body sizes accept bytes or the `k`, `m`, and `g` suffixes and are converted to bytes. A body size of `0` disables the limit. The native buffer filter enforces both declared Content-Length and streamed/chunked request bodies without Lua. Annotated routes buffer the request body up to the configured limit; a virtual-host-level `BufferPerRoute` disables each uniquely named filter for other routes. Envoy's UInt32 buffer limit caps values above `4294967295` bytes at that maximum.
+
+To run the body-size runtime checks against an existing test cluster with Istio's GatewayClass and Gateway API CRDs, explicitly select its context:
+
+```bash
+KUBECONTEXT=kind-gateway-sim ./ci/istio-body-size-runtime.sh
+```
+
+The script creates and removes an isolated namespace and verifies under-limit, exact-limit, chunked-over-limit, Content-Length-over-limit, and unannotated-route requests.
 
 When both timeout annotations are present, `timeouts.request` is raised to `timeouts.backendRequest` if necessary because Gateway API requires the request timeout to be at least the backend timeout. Connect timeout is cluster-scoped, so all routes using that backend cluster share it; do not configure conflicting values for the same backend.
 

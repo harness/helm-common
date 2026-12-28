@@ -12,7 +12,7 @@
 {{- printf "%d" $number -}}
 {{- end -}}
 
-{{/* Add a uniquely named Lua filter and enable it only on this object's routes. */}}
+{{/* Add a native buffer filter, disabled by default and overridden on annotated routes. */}}
 {{- define "harnesscommon.v2.renderIstioBodySize" }}
 {{- $ := .ctx }}
 {{- $ingress := $.Values.ingress | default dict }}
@@ -25,6 +25,7 @@
 {{- $bodySize := coalesce (dig "nginx.ingress.kubernetes.io/client-max-body-size" "" $annotations) (dig "nginx.ingress.kubernetes.io/proxy-body-size" "" $annotations) "" -}}
 {{- if and $parentRef $parentRef.name $bodySize }}
 {{- $maxBytes := include "harnesscommon.v2.nginxBodySizeBytes" $bodySize | trim -}}
+{{- $bufferBytes := min (int64 $maxBytes) (int64 4294967295) -}}
 {{- if ne $maxBytes "0" }}
 {{- $baseRouteName := dig "name" ((cat (coalesce $ingress.name $.Values.nameOverride $.Chart.Name | trunc 63 | trimSuffix "-") "-" $index) | nospace) $object }}
 {{- $routeName := printf "%s-istio" $baseRouteName }}
@@ -72,11 +73,20 @@ spec:
         value:
           name: {{ $filterName }}
           typed_config:
-            "@type": type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua
-            default_source_code:
-              inline_string: |
-                function envoy_on_request(request_handle)
-                end
+            "@type": type.googleapis.com/envoy.extensions.filters.http.buffer.v3.Buffer
+            max_request_bytes: 4294967295
+    - applyTo: VIRTUAL_HOST
+      match:
+        context: GATEWAY
+        routeConfiguration:
+          vhost: {}
+      patch:
+        operation: MERGE
+        value:
+          typed_per_filter_config:
+            {{ $filterName }}:
+              "@type": type.googleapis.com/envoy.extensions.filters.http.buffer.v3.BufferPerRoute
+              disabled: true
     {{- range $ruleIndex, $path := $chunkPaths }}
     - applyTo: HTTP_ROUTE
       match:
@@ -90,28 +100,9 @@ spec:
         value:
           typed_per_filter_config:
             {{ $filterName }}:
-              "@type": type.googleapis.com/envoy.extensions.filters.http.lua.v3.LuaPerRoute
-              source_code:
-                inline_string: |
-                  function envoy_on_request(request_handle)
-                    local max_bytes = {{ $maxBytes }}
-                    local function reject_request()
-                      request_handle:respond({[":status"] = "413", ["content-type"] = "text/plain"}, "Request body too large")
-                    end
-                    local content_length = request_handle:headers():get("content-length")
-                    if content_length and tonumber(content_length) and tonumber(content_length) > max_bytes then
-                      reject_request()
-                      return
-                    end
-                    local total = 0
-                    for chunk in request_handle:bodyChunks() do
-                      total = total + chunk:length()
-                      if total > max_bytes then
-                        reject_request()
-                        return
-                      end
-                    end
-                  end
+              "@type": type.googleapis.com/envoy.extensions.filters.http.buffer.v3.BufferPerRoute
+              buffer:
+                max_request_bytes: {{ $bufferBytes }}
     {{- end }}
 {{- end }}
 {{- end }}

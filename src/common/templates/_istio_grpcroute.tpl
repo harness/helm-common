@@ -123,7 +123,7 @@ spec:
         {{- range $ref := $rule.backendRefs }}
         - name: {{ $ref.name }}
           port: {{ $ref.port }}
-          {{- if $ref.weight }}
+          {{- if hasKey $ref "weight" }}
           weight: {{ $ref.weight }}
           {{- end }}
         {{- end }}
@@ -132,7 +132,7 @@ spec:
         {{- range $ref := $rule.backendRefs }}
         - name: {{ $ref.name }}
           port: {{ $ref.port }}
-          {{- if $ref.weight }}
+          {{- if hasKey $ref "weight" }}
           weight: {{ $ref.weight }}
           {{- end }}
         {{- end }}

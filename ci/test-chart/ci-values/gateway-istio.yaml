@@ -101,6 +101,14 @@ ingress:
           backendRefs:
             - name: grpc-service
               port: 9090
+              weight: 100
+            - name: grpc-service-drained
+              port: 9090
+              weight: 0
+        - backendRefs:
+            - name: grpc-service-without-match
+              port: 9091
+              weight: 0
   tcpRoutes:
     - name: tcp-api
       istioParentRef:
@@ -109,6 +117,10 @@ ingress:
         - backendRefs:
             - name: tcp-service
               port: 5432
+              weight: 100
+            - name: tcp-service-drained
+              port: 5432
+              weight: 0
   tlsRoutes:
     - name: tls-api
       hostnames:
@@ -119,6 +131,10 @@ ingress:
         - backendRefs:
             - name: tls-service
               port: 8443
+              weight: 100
+            - name: tls-service-drained
+              port: 8443
+              weight: 0
   udpRoutes:
     - name: udp-api
       istioParentRef:
@@ -127,6 +143,10 @@ ingress:
         - backendRefs:
             - name: udp-service
               port: 53
+              weight: 100
+            - name: udp-service-drained
+              port: 53
+              weight: 0
   backendTLSPolicies:
     - name: envoy-backend-tls
       targetRef:

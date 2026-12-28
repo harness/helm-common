@@ -99,13 +99,24 @@ tests:
           value: harness.nginx.body_size.api-routes-istio
       - lengthEqual:
           path: spec.configPatches
-          count: 3
-      - matchRegex:
-          path: spec.configPatches[1].patch.value.typed_per_filter_config["harness.nginx.body_size.api-routes-istio"].source_code.inline_string
-          pattern: "max_bytes = 2097152"
-      - matchRegex:
-          path: spec.configPatches[1].patch.value.typed_per_filter_config["harness.nginx.body_size.api-routes-istio"].source_code.inline_string
-          pattern: "request_handle:bodyChunks\\(\\)"
+          count: 4
+      - equal:
+          path: spec.configPatches[0].patch.value.typed_config["@type"]
+          value: type.googleapis.com/envoy.extensions.filters.http.buffer.v3.Buffer
+      - equal:
+          path: spec.configPatches[0].patch.value.typed_config.max_request_bytes
+          value: 4294967295
+      - equal:
+          path: spec.configPatches[1].applyTo
+          value: VIRTUAL_HOST
+      - equal:
+          path: spec.configPatches[1].patch.value.typed_per_filter_config["harness.nginx.body_size.api-routes-istio"].disabled
+          value: true
+      - equal:
+          path: spec.configPatches[2].patch.value.typed_per_filter_config["harness.nginx.body_size.api-routes-istio"].buffer.max_request_bytes
+          value: 2097152
+      - notExists:
+          path: spec.configPatches[2].patch.value.typed_per_filter_config["harness.nginx.body_size.api-routes-istio"].source_code
 
   - it: converts proxy-body-size mebibytes and applies it to the plain route
     template: istio-gateway.yaml
@@ -117,10 +128,13 @@ tests:
           of: EnvoyFilter
       - lengthEqual:
           path: spec.configPatches
-          count: 2
-      - matchRegex:
-          path: spec.configPatches[1].patch.value.typed_per_filter_config["harness.nginx.body_size.plain-route-istio"].source_code.inline_string
-          pattern: "max_bytes = 1048576"
+          count: 3
+      - equal:
+          path: spec.configPatches[1].patch.value.typed_per_filter_config["harness.nginx.body_size.plain-route-istio"].disabled
+          value: true
+      - equal:
+          path: spec.configPatches[2].patch.value.typed_per_filter_config["harness.nginx.body_size.plain-route-istio"].buffer.max_request_bytes
+          value: 1048576
 
   - it: patches each generated Istio route with its regex rewrite and literal host override
     template: istio-gateway.yaml
@@ -239,6 +253,15 @@ tests:
       - equal:
           path: spec.rules[0].matches[0].method.service
           value: example.GrpcService
+      - equal:
+          path: spec.rules[0].backendRefs[0].weight
+          value: 100
+      - equal:
+          path: spec.rules[0].backendRefs[1].weight
+          value: 0
+      - equal:
+          path: spec.rules[1].backendRefs[0].weight
+          value: 0
 
   - it: renders the independent Istio TCPRoute
     template: istio-gateway.yaml
@@ -254,6 +277,9 @@ tests:
       - equal:
           path: spec.rules[0].backendRefs[0].port
           value: 5432
+      - equal:
+          path: spec.rules[0].backendRefs[1].weight
+          value: 0
 
   - it: renders the independent Istio TLSRoute
     template: istio-gateway.yaml
@@ -269,6 +295,9 @@ tests:
       - equal:
           path: spec.hostnames[0]
           value: tls.example.com
+      - equal:
+          path: spec.rules[0].backendRefs[1].weight
+          value: 0
 
   - it: renders the independent Istio UDPRoute
     template: istio-gateway.yaml
@@ -284,6 +313,9 @@ tests:
       - equal:
           path: spec.rules[0].backendRefs[0].port
           value: 53
+      - equal:
+          path: spec.rules[0].backendRefs[1].weight
+          value: 0
 
   - it: renders an Istio v1 BackendTLSPolicy with a CA and named Service port
     template: istio-gateway.yaml

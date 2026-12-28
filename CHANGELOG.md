@@ -7,6 +7,10 @@
 
 - **Istio nginx migration guidance**: the Istio migration helper now prints explicit configuration suggestions for `upstream-vhost`, `server-alias`, `backend-protocol`, and `whitelist-source-range`, alongside the existing snippet guidance. Suggestions remain review-only comments and are not applied automatically.
 
+### Fixed
+- Istio body limits use native Envoy buffer filters, which return HTTP 413 for oversized Content-Length and chunked requests without invalid Lua streaming responses. A repeatable runtime test covers limit boundaries and unaffected routes.
+- Istio GRPCRoute, TCPRoute, TLSRoute, and UDPRoute renderers preserve explicit `weight: 0` backend settings.
+
 ## [1.10.4] - 2026-11-17
 
 ### Added
