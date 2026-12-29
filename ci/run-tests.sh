@@ -42,6 +42,8 @@ run_scenario "Gateway API (duplicate filter)" "${VALUES_DIR}/gateway-duplicate-f
 run_scenario "Gateway API (rewrite filter)" "${VALUES_DIR}/gateway-rewrite-filter.yaml"
 run_scenario "Gateway API (upstreamHostOverride)" "${VALUES_DIR}/gateway-upstream-host.yaml"
 run_scenario "Gateway API (pathType cascade)" "${VALUES_DIR}/gateway-pathtype-cascade.yaml"
+run_scenario "Gateway API (Istio)" "${VALUES_DIR}/gateway-istio.yaml"
+run_scenario "Gateway API (Istio migration guidance)" "${VALUES_DIR}/gateway-istio-migration.yaml"
 run_scenario "smpSharedKubernetesSecrets" "${VALUES_DIR}/smp-shared-kubernetes-secrets.yaml"
 run_scenario "smpSharedKubernetesSecrets (global.sharedSecrets.enabled=false)" "${VALUES_DIR}/smp-shared-kubernetes-secrets-disabled.yaml"
 run_scenario "ExternalSecret (default apiVersion)" "${VALUES_DIR}/eso-api-version.yaml"

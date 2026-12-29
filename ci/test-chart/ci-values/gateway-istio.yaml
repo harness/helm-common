@@ -1,0 +1,176 @@
+# Istio Gateway API routes with EnvoyFilter rewrites and host overrides.
+global:
+  ingress:
+    enabled: false
+    hosts:
+      - api.example.com
+  commonLabels:
+    app.kubernetes.io/part-of: gateway-test
+  commonAnnotations:
+    harness.io/test: istio
+  gatewayAPI:
+    enabled: true
+    parentRef:
+      name: envoy-gateway
+      namespace: envoy-system
+    policies:
+      backendTraffic:
+        enabled: true
+        protocol: GRPC
+      clientTraffic:
+        enabled: true
+      security:
+        enabled: true
+  istio:
+    gatewayAPI:
+      enabled: true
+      parentRef:
+        name: istio-gateway
+        namespace: gateway-system
+
+ingress:
+  objects:
+    - name: api-routes
+      annotations:
+        nginx.ingress.kubernetes.io/rewrite-target: /$2
+        nginx.ingress.kubernetes.io/use-regex: "true"
+        nginx.ingress.kubernetes.io/proxy-read-timeout: "300"
+        nginx.ingress.kubernetes.io/proxy-send-timeout: "600"
+        nginx.ingress.kubernetes.io/proxy-connect-timeout: "30"
+        nginx.ingress.kubernetes.io/proxy-body-size: "50m"
+        nginx.ingress.kubernetes.io/client-max-body-size: "2m"
+        nginx.ingress.kubernetes.io/configuration-snippet: |
+          proxy_set_header X-Script-Name /api;
+        nginx.ingress.kubernetes.io/server-snippet: |
+          proxy_read_timeout 3600;
+      gatewayAPI:
+        upstreamHostOverride: envoy.internal.example.com
+        requestHeaders:
+          set:
+            - name: x-script-name
+              value: /envoy
+        responseHeaders:
+          add:
+            - name: x-gateway
+              value: envoy
+      istioGatewayAPI:
+        upstreamHostOverride: istio.internal.example.com
+        requestHeaders:
+          set:
+            - name: x-script-name
+              value: /istio
+          remove:
+            - x-legacy
+        responseHeaders:
+          add:
+            - name: x-gateway
+              value: istio
+      paths:
+        - path: /api(/|$)(.*)
+          backend:
+            service:
+              name: api-service
+              port: 8080
+        - path: /platform(/|$)(.*)
+          backend:
+            service:
+              name: platform-service
+              port: 9090
+    - name: plain-route
+      annotations:
+        nginx.ingress.kubernetes.io/proxy-body-size: "1m"
+        nginx.ingress.kubernetes.io/configuration-snippet: |
+          proxy_buffering off;
+      paths:
+        - path: /health
+          pathType: Prefix
+          backend:
+            service:
+              name: health-service
+              port: 8081
+  grpcRoutes:
+    - name: grpc-api
+      parentRef:
+        sectionName: grpc-envoy
+      istioParentRef:
+        sectionName: grpc-istio
+      rules:
+        - matches:
+            - method:
+                service: example.GrpcService
+          backendRefs:
+            - name: grpc-service
+              port: 9090
+              weight: 100
+            - name: grpc-service-drained
+              port: 9090
+              weight: 0
+        - backendRefs:
+            - name: grpc-service-without-match
+              port: 9091
+              weight: 0
+  tcpRoutes:
+    - name: tcp-api
+      istioParentRef:
+        sectionName: tcp-istio
+      rules:
+        - backendRefs:
+            - name: tcp-service
+              port: 5432
+              weight: 100
+            - name: tcp-service-drained
+              port: 5432
+              weight: 0
+  tlsRoutes:
+    - name: tls-api
+      hostnames:
+        - tls.example.com
+      istioParentRef:
+        sectionName: tls-istio
+      rules:
+        - backendRefs:
+            - name: tls-service
+              port: 8443
+              weight: 100
+            - name: tls-service-drained
+              port: 8443
+              weight: 0
+  udpRoutes:
+    - name: udp-api
+      istioParentRef:
+        sectionName: udp-istio
+      rules:
+        - backendRefs:
+            - name: udp-service
+              port: 53
+              weight: 100
+            - name: udp-service-drained
+              port: 53
+              weight: 0
+  backendTLSPolicies:
+    - name: envoy-backend-tls
+      targetRef:
+        name: envoy-api-service
+        port: 8443
+      validation:
+        hostname: envoy-api-service.default.svc.cluster.local
+        caCertificateRefs:
+          - name: envoy-backend-ca
+  istioBackendTLSPolicies:
+    - name: shared-backend-tls
+      targetRef:
+        name: istio-api-service
+        sectionName: https
+      validation:
+        hostname: istio-api-service.default.svc.cluster.local
+        caCertificateRefs:
+          - name: istio-backend-ca
+    - name: external-backend-tls
+      targetRef:
+        group: networking.istio.io
+        kind: ServiceEntry
+        name: external-service
+        sectionName: http-port
+      validation:
+        hostname: external.example.com
+        wellKnownCACertificates: System
