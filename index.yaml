@@ -3,6 +3,16 @@ entries:
   harness-common:
   - apiVersion: v2
     appVersion: 0.0.0
+    created: "2026-12-29T20:22:13.772248379Z"
+    description: Helm Common library for Harness Helm Charts
+    digest: d6e1abbd8fd30ff97b1389a24eb0e05bab07f98c550bb88e745887a2e9a581c6
+    name: harness-common
+    type: library
+    urls:
+    - https://github.com/harness/helm-common/releases/download/harness-common-1.11.0/harness-common-1.11.0.tgz
+    version: 1.11.0
+  - apiVersion: v2
+    appVersion: 0.0.0
     created: "2026-11-17T08:12:37.854506513Z"
     description: Helm Common library for Harness Helm Charts
     digest: 30e35a064170fb5b5688731e15df24463d1b35dc8f9d92940ddfe18d08bbe96e
@@ -2091,4 +2101,4 @@ entries:
     urls:
     - https://harness.github.io/helm-common/charts/harness-common-0.1.0.tgz
     version: 0.1.0
-generated: "2026-11-17T08:12:37.854902339Z"
+generated: "2026-12-29T20:22:13.772841036Z"
