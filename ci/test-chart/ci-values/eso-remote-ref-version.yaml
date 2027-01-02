@@ -1,0 +1,6 @@
+secrets:
+  secretManagement:
+    externalSecretsOperator:
+      - secretStore: {name: store, kind: ClusterSecretStore}
+        remoteKeys:
+          MY_VAR: {name: remote/path, version: "7"}
