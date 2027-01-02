@@ -18,11 +18,11 @@ ingress:
 */}}
 {{- define "harnesscommon.v2.renderUDPRoute" }}
 {{- $ := .ctx }}
-{{- $ingress := $.Values.ingress }}
+{{- $ingress := $.Values.ingress | default dict }}
 {{- if .ingress -}}
     {{- $ingress = .ingress }}
 {{- end }}
-{{- if and (dig "gatewayAPI" "enabled" false $.Values.global) (dig "ingress" "enabled" false $.Values.global) -}}
+{{- if dig "gatewayAPI" "enabled" false $.Values.global -}}
 {{- $udpRoutes := dig "udpRoutes" list $ingress }}
 {{- range $index, $route := $udpRoutes }}
 {{- $routeName := dig "name" ((cat (coalesce $ingress.name $.Values.nameOverride $.Chart.Name | trunc 63 | trimSuffix "-") "-udp-" $index) | nospace) $route }}

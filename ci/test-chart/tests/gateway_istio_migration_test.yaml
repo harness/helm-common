@@ -1,0 +1,30 @@
+suite: Istio nginx migration guidance remains non-operational
+values:
+  - ../values.yaml
+  - ../ci-values/gateway-istio-migration.yaml
+templates:
+  - istio-gateway.yaml
+release:
+  name: harness-common-test
+  namespace: default
+tests:
+  - it: renders the route without applying annotation suggestions automatically
+    documentSelector:
+      path: metadata.name
+      value: migration-route-istio
+    asserts:
+      - isKind:
+          of: HTTPRoute
+      - equal:
+          path: spec.parentRefs[0].name
+          value: istio-routing-gateway
+      - lengthEqual:
+          path: spec.hostnames
+          count: 1
+      - equal:
+          path: spec.hostnames[0]
+          value: api.example.com
+      - notExists:
+          path: spec.rules[0].filters
+      - notExists:
+          path: spec.rules[0].timeouts

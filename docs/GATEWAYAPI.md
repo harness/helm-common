@@ -55,7 +55,7 @@ All resources are rendered automatically by a single `renderIngress` call when `
 | Resource | API Version | Description | Config Location |
 |----------|-------------|-------------|-----------------|
 | **BackendTrafficPolicy** | `gateway.envoyproxy.io/v1alpha1` | Timeouts, protocol, retries, load balancing | `global.gatewayAPI.policies.backendTraffic` or per-route |
-| **ClientTrafficPolicy** | `gateway.envoyproxy.io/v1alpha1` | Client connection limits, HTTP/2 settings | `global.gatewayAPI.policies.clientTraffic` |
+| **ClientTrafficPolicy** | `gateway.envoyproxy.io/v1alpha1` | Client connection limits, HTTP/2 settings, path handling | `global.gatewayAPI.policies.clientTraffic` |
 | **SecurityPolicy** | `gateway.envoyproxy.io/v1alpha1` | IP whitelisting, CORS, JWT | `global.gatewayAPI.policies.security` or per-route |
 | **HTTPRouteFilter** | `gateway.envoyproxy.io/v1alpha1` | URL rewrite rules (auto-generated from rewrite-target annotation) | Auto |
 
@@ -64,6 +64,71 @@ All resources are rendered automatically by a single `renderIngress` call when `
 | Resource | API Version | Description | Config Location |
 |----------|-------------|-------------|-----------------|
 | **BackendTLSPolicy** | `gateway.networking.k8s.io/v1alpha3` | TLS config for gateway-to-backend connections | `ingress.backendTLSPolicies` |
+
+## Istio Gateway API
+
+The Istio route templates are independent of the Envoy Gateway templates. Enable them with `global.istio.gatewayAPI.enabled` and invoke `harnesscommon.v2.renderIstioGatewayAPI` from a separate chart template. They can render alone or alongside `harnesscommon.v1.renderIngress`; the existing ingress template is unchanged.
+
+```yaml
+# templates/istio-gateway.yaml
+{{- include "harnesscommon.v2.renderIstioGatewayAPI" (dict "ctx" $) }}
+```
+
+```yaml
+global:
+  gatewayAPI:
+    enabled: true                 # Optional: render the existing Envoy routes too.
+    parentRef:
+      name: envoy-gateway
+  istio:
+    gatewayAPI:
+      enabled: true
+      parentRef:
+        name: istio-gateway
+        namespace: gateway-system
+```
+
+The aggregate helper renders Istio HTTPRoute, GRPCRoute, TCPRoute, TLSRoute, UDPRoute, and BackendTLSPolicy resources. Every Istio route and policy name receives an `-istio` suffix to prevent collisions during parallel rendering. Use `istioGatewayAPI` on an HTTP ingress object for Istio-specific headers, backend ports, host overrides, and additional hostnames. Use `istioParentRef` on gRPC/TCP/TLS/UDP route definitions to override the Istio parent reference independently.
+
+Nginx `rewrite-target` annotations and Istio `upstreamHostOverride` values are implemented with an Istio `EnvoyFilter` per HTTPRoute chunk. Each filter targets `global.istio.gatewayAPI.parentRef` and is rendered in the parent Gateway's namespace. A parent Gateway reference is therefore required to render these filters.
+
+### Istio nginx timeout and body-size annotations
+
+The independent Istio renderer handles these annotations directly on each HTTP ingress object:
+
+| Annotation | Istio rendering |
+|------------|-----------------|
+| `nginx.ingress.kubernetes.io/proxy-read-timeout` | `HTTPRoute` `timeouts.backendRequest` |
+| `nginx.ingress.kubernetes.io/proxy-send-timeout` | `HTTPRoute` `timeouts.request` |
+| `nginx.ingress.kubernetes.io/proxy-connect-timeout` | Gateway `EnvoyFilter` setting `connect_timeout` on each distinct backend cluster |
+| `nginx.ingress.kubernetes.io/proxy-body-size` | Per-route native Envoy buffer filter returning HTTP 413 above the limit |
+| `nginx.ingress.kubernetes.io/client-max-body-size` | Same as `proxy-body-size`; takes precedence when both are set |
+
+Timeout annotation values are numbers of seconds. Body sizes accept bytes or the `k`, `m`, and `g` suffixes and are converted to bytes. A body size of `0` disables the limit. The native buffer filter enforces both declared Content-Length and streamed/chunked request bodies without Lua. Annotated routes buffer the request body up to the configured limit; a virtual-host-level `BufferPerRoute` disables each uniquely named filter for other routes. Envoy's UInt32 buffer limit caps values above `4294967295` bytes at that maximum.
+
+To run the body-size runtime checks against an existing test cluster with Istio's GatewayClass and Gateway API CRDs, explicitly select its context:
+
+```bash
+KUBECONTEXT=kind-gateway-sim ./ci/istio-body-size-runtime.sh
+```
+
+The script creates and removes an isolated namespace and verifies under-limit, exact-limit, chunked-over-limit, Content-Length-over-limit, and unannotated-route requests.
+
+When both timeout annotations are present, `timeouts.request` is raised to `timeouts.backendRequest` if necessary because Gateway API requires the request timeout to be at least the backend timeout. Connect timeout is cluster-scoped, so all routes using that backend cluster share it; do not configure conflicting values for the same backend.
+
+The Istio renderer prints an `ISTIO GATEWAY API MIGRATION SUGGESTION` comment for annotations that require explicit configuration. These suggestions are comments only and do not create policies or modify routes automatically.
+
+| Annotation | Migration guidance |
+|------------|--------------------|
+| `nginx.ingress.kubernetes.io/upstream-vhost` | Per-object `istioGatewayAPI.upstreamHostOverride` |
+| `nginx.ingress.kubernetes.io/server-alias` | Per-object `istioGatewayAPI.additionalHostnames`; whitespace-separated aliases are listed separately, with a warning that nginx regex aliases are unsupported |
+| `nginx.ingress.kubernetes.io/backend-protocol: HTTPS` | An `istioBackendTLSPolicies` example with named Service port and certificate validation placeholders |
+| Other `backend-protocol` values | Protocol-compatible Service and route configuration, including native GRPCRoute and HTTP/2 cleartext guidance |
+| `nginx.ingress.kubernetes.io/whitelist-source-range` | A separate Gateway-scoped `AuthorizationPolicy` example using `remoteIpBlocks` |
+| `nginx.ingress.kubernetes.io/configuration-snippet` | `istioGatewayAPI.requestHeaders` for header directives; other directives require an explicit HTTPRoute or EnvoyFilter equivalent |
+| `nginx.ingress.kubernetes.io/server-snippet` | Supported timeout annotations where applicable; arbitrary nginx configuration is not parsed or applied |
+
+The allowlist example is deliberately Gateway-scoped, so review its effect on every route attached to that Gateway. `remoteIpBlocks` uses X-Forwarded-For or PROXY protocol and requires correct `gatewayTopology.numTrustedProxies` configuration. Use `ipBlocks` instead when matching the direct packet source address, such as with `externalTrafficPolicy: Local`. Review interactions with other ALLOW policies before applying the example.
 
 ## gRPC Support
 
@@ -227,6 +292,57 @@ ingress:
       paths:
         - path: "/my\\.package\\.StreamService/.*"
 ```
+
+#### Timeouts on native GRPCRoutes
+
+`GRPCRoute` has **no timeout fields of its own** — Envoy Gateway applies its default
+request timeout (600s) unless a `BackendTrafficPolicy` targets the route. Long-lived
+streams routed via `ingress.grpcRoutes` are cut at that default unless you override it:
+
+```yaml
+ingress:
+  grpcRoutes:
+    - name: grpc-stream
+      hostnames:
+        - grpc.example.com
+      gatewayAPI:
+        backendTraffic:
+          timeout:
+            http:
+              requestTimeout: "0s"       # 0s = unlimited; required for streams
+      rules:
+        - matches:
+            - method:
+                service: "log.GRPCLogger"
+          backendRefs:
+            - name: sto-core
+              port: 4001
+```
+
+**Generated output:**
+
+```yaml
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: grpc-stream-backend-policy
+  annotations:
+    helm.sh/policy-type: "per-route-override"
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: GRPCRoute            # note: GRPCRoute, not HTTPRoute
+      name: grpc-stream
+  timeout:
+    http:
+      requestTimeout: 0s
+```
+
+`grpcRoutes` participate in the shared policy too: with
+`global.gatewayAPI.policies.backendTraffic.enabled: true`, every GRPCRoute without its
+own `gatewayAPI.backendTraffic` block is added to the shared
+`BackendTrafficPolicy`'s `targetRefs` as `kind: GRPCRoute`.
 
 ## TCPRoute
 
@@ -502,8 +618,8 @@ ingress:
 
 **A major design goal is configuration reuse**: The GatewayAPI templates reuse existing `ingress.objects` configuration. This means:
 
-✅ **No configuration duplication** - Define routing rules once in `ingress.objects`  
-✅ **Smooth migration** - Enable GatewayAPI alongside existing Ingress with minimal changes  
+✅ **No configuration duplication** - Define routing rules once in `ingress.objects`
+✅ **Smooth migration** - Enable GatewayAPI alongside existing Ingress with minimal changes
 ✅ **Guided migration** - Migration suggestions show you exactly what to configure
 
 ### Auto-Handled Annotations
@@ -527,7 +643,7 @@ These annotations trigger **migration suggestions** (you must add config to `val
 | `proxy-body-size` | `policies.clientTraffic.connection.bufferLimit` | ClientTrafficPolicy |
 | `client-max-body-size` | `policies.backendTraffic.connection.bufferLimit` | BackendTrafficPolicy |
 | `whitelist-source-range` | `policies.security.authorization` | SecurityPolicy |
-| `upstream-vhost` | `httpRoute.upstreamHostOverride` | HTTPRoute RequestHeaderModifier |
+| `upstream-vhost` | `httpRoute.upstreamHostOverride` | HTTPRoute RequestHeaderModifier (`x-rewrite-host`) + HTTPRouteFilter `urlRewrite.hostname` |
 | `server-alias` | `httpRoute.additionalHostnames` | HTTPRoute hostnames |
 | `configuration-snippet` (headers) | `httpRoute.requestHeaders` | HTTPRoute RequestHeaderModifier |
 | `server-snippet` (timeouts) | `policies.backendTraffic.timeout` | BackendTrafficPolicy |
@@ -558,7 +674,7 @@ global:
       annotations:
         # These annotations apply to both Ingress and HTTPRoute
         cert-manager.io/cluster-issuer: letsencrypt-prod
-      
+
   gatewayAPI:
     enabled: true
     # Reference to the parent Gateway resource
@@ -649,14 +765,29 @@ The library supports three types of Envoy Gateway policies with a **hybrid appro
 
 ### BackendTrafficPolicy
 
-Controls traffic from the Gateway to backend Services:
+Controls traffic from the Gateway to backend Services. **All Envoy Gateway BackendTrafficPolicy spec fields are supported** via passthrough.
+
+**Full API Reference:** https://gateway.envoyproxy.io/docs/api/extension_types#backendtrafficpolicy
+
+**Supported fields include:**
 - Timeouts (request, idle, connect)
 - Connection settings (buffer limits)
 - Backend protocol (gRPC, H2C, HTTP)
-- Load balancing
+- **useClientProtocol** - Mirror downstream protocol to upstream (HTTP/1.1 or HTTP/2)
+- Load balancing policies
 - Retry policies
+- **Circuit breaker** - Connection and request limits
+- **Health checks** - Active health checking
+- **TCP keepalive** - TCP connection keepalive
+- **HTTP/2 settings** - Backend HTTP/2 configuration
+- **DNS resolution** - Custom DNS settings
+- **Rate limiting** - Request rate limits
+- **Fault injection** - Testing delays and errors
+- **Compression** - Response compression (gzip, brotli)
+- **Proxy protocol** - PROXY protocol support
+- And more - see API docs for complete list
 
-**Global shared policy example:**
+**Basic example:**
 ```yaml
 global:
   gatewayAPI:
@@ -688,7 +819,151 @@ ingress:
               requestTimeout: "3600s"    # Override: 1 hour for reports
       paths:
         - path: "/reports/.*"
+
+    # Service that requires HTTP/2 upstream (opt-out of gateway-level useClientProtocol)
+    - name: "http2-only-service"
+      gatewayAPI:
+        backendTraffic:
+          useClientProtocol: false       # Force HTTP/2 upstream
+      paths:
+        - path: "/stream/.*"
 ```
+
+#### useClientProtocol: Per-Route Override
+
+**Background:** The gateway-level policy sets `useClientProtocol: true` (envoy mirrors client protocol to upstream: HTTP/1.1 → HTTP/1.1, HTTP/2 → HTTP/2). This eliminates head-of-line blocking on HTTP/1.1 services.
+
+**When your service needs HTTP/2 upstream:** Some services produce UPE 502s or protocol errors with HTTP/1.1 upstream. Override `useClientProtocol` per-route:
+
+```yaml
+ingress:
+  objects:
+    - name: api-service
+      gatewayAPI:
+        backendTraffic:
+          useClientProtocol: false  # Force HTTP/2 upstream for this route only
+      paths:
+        - path: "/api/.*"
+```
+
+**When to override with `false`:**
+- Service produces UPE 502s or protocol errors with HTTP/1.1 upstream
+- Service has gRPC sibling ports and HTTP/1.1 upstream breaks multiplexing
+- Service depends on HTTP/2 connection multiplexing or server push
+
+#### Advanced BackendTrafficPolicy Features
+
+**All Envoy Gateway BackendTrafficPolicy fields are supported.** Examples:
+
+**Circuit Breaker:**
+```yaml
+ingress:
+  objects:
+    - name: api-service
+      gatewayAPI:
+        backendTraffic:
+          circuitBreaker:
+            maxConnections: 1024               # Max connections to backend
+            maxPendingRequests: 1024           # Max queued requests
+            maxParallelRequests: 1024          # Max concurrent requests
+            maxRequestsPerConnection: 1        # Force new connection per request
+      paths:
+        - path: "/api/.*"
+```
+
+**Active Health Checks:**
+```yaml
+ingress:
+  objects:
+    - name: api-service
+      gatewayAPI:
+        backendTraffic:
+          healthCheck:
+            active:
+              timeout: 1s
+              interval: 5s
+              unhealthyThreshold: 3            # Mark unhealthy after 3 failures
+              healthyThreshold: 1              # Mark healthy after 1 success
+              type: HTTP
+              http:
+                path: /health
+                expectedStatuses:
+                  - 200
+                  - 204
+      paths:
+        - path: "/api/.*"
+```
+
+**TCP Keepalive:**
+```yaml
+ingress:
+  objects:
+    - name: api-service
+      gatewayAPI:
+        backendTraffic:
+          tcpKeepalive:
+            probes: 3                          # Number of probes before marking dead
+            interval: 30s                      # Interval between probes
+            idleTime: 300s                     # Time before first probe
+      paths:
+        - path: "/api/.*"
+```
+
+**HTTP/2 Backend Settings:**
+```yaml
+ingress:
+  objects:
+    - name: grpc-service
+      gatewayAPI:
+        backendTraffic:
+          protocol: GRPC
+          http2:
+            maxConcurrentStreams: 100
+            initialStreamWindowSize: 64Ki
+            initialConnectionWindowSize: 1Mi
+      paths:
+        - path: "/grpc/.*"
+```
+
+**Rate Limiting:**
+```yaml
+ingress:
+  objects:
+    - name: api-service
+      gatewayAPI:
+        backendTraffic:
+          rateLimit:
+            type: Local
+            local:
+              rules:
+                - limit:
+                    requests: 100
+                    unit: Second                # Minute, Hour, Day also supported
+      paths:
+        - path: "/api/.*"
+```
+
+**Fault Injection (Testing):**
+```yaml
+ingress:
+  objects:
+    - name: api-service
+      gatewayAPI:
+        backendTraffic:
+          faultInjection:
+            delay:
+              fixedDelay: 5s                   # Inject 5s delay
+              percentage: 10.0                 # On 10% of requests
+            abort:
+              httpStatus: 503                  # Return 503
+              percentage: 5.0                  # On 5% of requests
+      paths:
+        - path: "/api/.*"
+```
+
+**See the full API documentation for all available fields:**
+- https://gateway.envoyproxy.io/docs/api/extension_types#backendtrafficpolicyspec
+- https://gateway.envoyproxy.io/docs/tasks/ (task guides for specific features)
 
 ### ClientTrafficPolicy
 
@@ -696,6 +971,7 @@ Controls traffic from clients to the Gateway (attaches to Gateway, not routes):
 - Client connection limits
 - Client timeouts
 - HTTP/2 settings
+- Path handling (slash merging, encoded slash behavior)
 
 **Example:**
 ```yaml
@@ -706,13 +982,18 @@ global:
         enabled: true
         connection:
           bufferLimit: "100Mi"           # 100MB max request body
-          connectionIdleTimeout: "300s"
         timeout:
           http:
+            idleTimeout: "300s"
             requestReceivedTimeout: "60s"
         http2:
           maxConcurrentStreams: 1000
+        path:
+          disableMergeSlashes: true      # preserve double slashes in paths
+          escapedSlashesAction: KeepUnchanged  # preserve %2F / %2f in paths
 ```
+
+> **`path` use case:** Services that embed encoded slashes or version strings in URL paths (e.g. `/api/v1/repos/org%2Frepo/branches`) require `escapedSlashesAction: KeepUnchanged` — without it envoy decodes `%2F` to `/` before routing, which changes the path the backend receives.
 
 ### SecurityPolicy
 
@@ -822,12 +1103,12 @@ ingress:
 
 ## Template Usage
 
-The recommended approach is to use a single `renderIngress` call which automatically renders
-both traditional Ingress AND Gateway API resources (HTTPRoute + policies) when
-`global.gatewayAPI.enabled` is true:
+The recommended approach is to use a single `renderIngress` call. It independently renders
+traditional Ingress resources when `global.ingress.enabled` is true and Gateway API resources
+(HTTPRoute + policies) when `global.gatewayAPI.enabled` is true:
 
 ```yaml
-# templates/ingress.yaml (renders Ingress + Gateway API resources when enabled)
+# templates/ingress.yaml (renders each resource family when its flag is enabled)
 {{- include "harnesscommon.v1.renderIngress" (dict "ctx" $) }}
 ```
 
@@ -875,6 +1156,14 @@ global:
 | `parentRef.sectionName` | string | `""` | Specific listener name on the Gateway (optional) |
 | `parentRef.port` | int | - | Specific port on the Gateway (optional) |
 
+### global.istio.gatewayAPI
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `enabled` | bool | `false` | Enable the independent Istio route templates |
+| `parentRef` | object | `{}` | Parent Gateway reference for Istio routes; supports name/namespace/sectionName/port |
+| `httpRoute` | object | `{}` | Istio-specific defaults; supports the same header, upstreamHostOverride, and additionalHostnames fields as `global.gatewayAPI.httpRoute` |
+
 ### global.gatewayAPI.policies.backendTraffic
 
 | Parameter | Type | Default | Description |
@@ -895,9 +1184,33 @@ global:
 |-----------|------|---------|-------------|
 | `enabled` | bool | `false` | Enable ClientTrafficPolicy (attaches to Gateway) |
 | `connection.bufferLimit` | string | `""` | Client request buffer limit (e.g., "100Mi") - equivalent to nginx proxy-body-size |
-| `connection.connectionIdleTimeout` | string | `""` | Client connection idle timeout (e.g., "300s") |
+| `timeout.http.idleTimeout` | string | `""` | Client connection idle timeout (e.g., "300s") |
 | `timeout.http.requestReceivedTimeout` | string | `""` | Request received timeout (e.g., "60s") - equivalent to nginx client_body_timeout |
 | `http2.maxConcurrentStreams` | int | `0` | Max concurrent HTTP/2 streams |
+| `path.disableMergeSlashes` | bool | `false` | Preserve consecutive slashes in request paths (envoy merges them by default) |
+| `path.escapedSlashesAction` | string | `""` | How to handle `%2F`/`%2f` in paths: `KeepUnchanged`, `UnescapeAndForward`, `UnescapeAndRedirect`, `RejectRequest` |
+
+#### Targeting a single listener (`sectionName`)
+
+Envoy Gateway accepts only one `ClientTrafficPolicy` per target. If two charts each render a Gateway-level policy (for example the shared Gateway policy plus a component policy that sets `path.*`), the second is rejected with `Accepted=False, reason=Conflicted` and its settings are silently ignored.
+
+A chart can avoid this by attaching its policy to one Gateway listener instead of the whole Gateway:
+
+```yaml
+# Chart-local values (NOT under global)
+gatewayAPI:
+  policies:
+    clientTraffic:
+      sectionName: https-looker   # name of a listener on the Gateway
+```
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `gatewayAPI.policies.clientTraffic.sectionName` | string | `""` | Gateway listener name to attach the policy to. Empty attaches to the whole Gateway. Read from chart-local `.Values`, **not** `.Values.global`, so it does not leak to other charts. |
+
+Notes:
+- The listener must exist on the Gateway, otherwise the policy fails to attach.
+- A listener-level policy is more specific than a Gateway-level one, so Envoy Gateway applies it to that listener instead of the Gateway-level policy (settings are not merged). Repeat any setting the listener still needs.
 
 ### global.gatewayAPI.policies.security
 
@@ -948,8 +1261,10 @@ global:
 | `gatewayAPI.responseHeaders` | object | Per-route response headers (set/add/remove) |
 | `gatewayAPI.upstreamHostOverride` | string | Per-route Host header override |
 | `gatewayAPI.additionalHostnames` | array | Per-route additional hostnames |
+| `istioGatewayAPI` | object | Independent Istio HTTPRoute headers, backend port, upstreamHostOverride, and additionalHostnames |
 | `paths` | array | List of path configurations with backend service references |
-| `paths[].path` | string | Path regex for routing (supports template rendering) |
+| `paths[].path` | string | Path value for routing (supports template rendering; regex or segment prefix depending on `pathType`) |
+| `paths[].pathType` | string | Ingress-spec path type. Only `Prefix` is honored — maps to HTTPRoute `PathPrefix` and overrides the `use-regex` annotation. Omit to fall back to the annotation branch (`RegularExpression` when `nginx.ingress.kubernetes.io/use-regex: "true"`) or the default `RegularExpression`. |
 | `paths[].backend.service.name` | string | Backend service name (defaults to Chart.Name) |
 | `paths[].backend.service.port` | int | Backend service port (defaults to `.Values.service.port`) |
 
@@ -1007,6 +1322,80 @@ global:
 | `validation.hostname` | string | Expected backend certificate hostname (required) |
 | `validation.caCertificateRefs` | array | CA certificate references (name, optional group/kind) |
 | `validation.wellKnownCACertificates` | string | Use system trust store: `"System"` |
+
+### ingress.istioBackendTLSPolicies
+
+The independent Istio helper renders `gateway.networking.k8s.io/v1` BackendTLSPolicy resources from this separate list, allowing Envoy and Istio policies to be configured independently during parallel rendering. Policy names receive an `-istio` suffix.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `name` | string | Base policy name (optional, auto-generated as `<chart>-backend-tls-<index>-istio`) |
+| `annotations` | object | Custom annotations |
+| `targetRef.group` | string | Target API group; defaults to `""`. Use `networking.istio.io` for a ServiceEntry |
+| `targetRef.kind` | string | Target kind; defaults to `Service`. Istio also supports `ServiceEntry` |
+| `targetRef.name` | string | Target Service or ServiceEntry name (required) |
+| `targetRef.sectionName` | string | Optional Service **port name**, not a numeric port; for a ServiceEntry, its port name |
+| `validation.hostname` | string | Expected backend certificate hostname (required) |
+| `validation.caCertificateRefs` | array | CA certificate references (name, optional group/kind) |
+| `validation.wellKnownCACertificates` | string | Use system trust store: `"System"` |
+
+```yaml
+ingress:
+  istioBackendTLSPolicies:
+    - name: api-backend-tls
+      targetRef:
+        name: api-service
+        sectionName: https
+      validation:
+        hostname: api-service.default.svc.cluster.local
+        caCertificateRefs:
+          - name: backend-ca-cert
+            kind: Secret
+```
+
+#### Envoy compatibility and named Service ports
+
+Both helpers configure TLS origination from the Gateway to the backend and support CA certificate references and the system trust store. Their API versions and port-selection values differ:
+
+| Behavior | Envoy helper | Istio helper |
+|----------|--------------|--------------|
+| API version | `gateway.networking.k8s.io/v1alpha3` | `gateway.networking.k8s.io/v1` |
+| Values list | `ingress.backendTLSPolicies` | `ingress.istioBackendTLSPolicies` |
+| Port selection | `targetRef.port`, rendered as `sectionName` | `targetRef.sectionName`, containing the Service or ServiceEntry **port name** |
+| Target types | Service | Service or ServiceEntry |
+| Policy name | Unchanged | `-istio` suffix appended |
+
+For an Istio port-specific policy, the `sectionName` must match the name in the Service, not its numeric port:
+
+```yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: api-service
+spec:
+  ports:
+    - name: https
+      port: 8443
+```
+
+Use `sectionName: https` with this Service. Do not use `sectionName: "8443"` unless `8443` is actually the port name. Omit `sectionName` to apply the policy to the whole Service.
+
+#### Istio hostname validation
+
+With Istio 1.32.2, `validation.hostname` is used for SNI, but backend certificate hostname verification is controlled by the istiod `ENABLE_GATEWAY_API_TLS_HOSTNAME_VALIDATION` environment variable. It defaults to `false`: a certificate signed by the configured CA can be accepted without matching `validation.hostname`. To require the backend certificate to be valid for that hostname, enable it in the Istio gateway chart:
+
+```yaml
+istioConfiguration:
+  pilot:
+    env:
+      ENABLE_GATEWAY_API_TLS_HOSTNAME_VALIDATION: "true"
+```
+
+Enable this setting for hostname-validation behavior consistent with the Gateway API specification.
+
+#### Parallel Envoy and Istio policies
+
+The separate values lists prevent one helper from automatically duplicating the other helper's configuration. They do not isolate the resulting resources from Gateway controllers: BackendTLSPolicy is a standard Gateway API resource, and both controllers can observe it. Avoid creating competing policies for the same Service or ServiceEntry and `sectionName`. Distinct policy names and the `-istio` suffix prevent Kubernetes name collisions, but do not prevent target conflicts.
 
 ## Migration Example with Suggestions
 
@@ -1196,16 +1585,18 @@ To add GatewayAPI support to an existing service using nginx-ingress:
 
 5. **Optional: Disable Ingress** once GatewayAPI is validated:
    ```yaml
-   # In the future, you can disable traditional Ingress
-   # ingress:
-   #   enabled: false  # Disable old Ingress resources
+   global:
+     ingress:
+       enabled: false  # Do not render Kubernetes Ingress resources
+     gatewayAPI:
+       enabled: true   # Continue rendering Gateway API resources
    ```
 
 ## Limitations and Caveats
 
 1. **Envoy Gateway dependency**: Policies and HTTPRouteFilter require Envoy Gateway CRDs (`gateway.envoyproxy.io/v1alpha1`)
 2. **No auto-translation**: Nginx annotations are NOT automatically converted - you must add policy config to `values.yaml` based on migration suggestions
-3. **Path type**: All HTTPRoute paths use `RegularExpression` type to maintain compatibility with nginx regex patterns
+3. **Path match type**: HTTPRoute path `type` is selected by the following precedence: (1) per-path `pathType: Prefix` in `ingress.objects[].paths[].pathType` → `PathPrefix`; (2) `nginx.ingress.kubernetes.io/use-regex: "true"` object annotation → `RegularExpression` (nginx-regex compatibility branch); (3) default → `RegularExpression` (preserves prior hardcoded behavior). To opt into segment-prefix matching for an individual path, set `pathType: Prefix` on that path. Only `Prefix` is honored — `Exact` and `RegularExpression` values fall through to the annotation/default branches.
 4. **Gateway must exist**: The parent Gateway resource must be deployed before HTTPRoutes and policies can bind to it
 5. **Server alias regex limitation**: Gateway API supports wildcards (`*.domain.com`) but NOT regex patterns like nginx `server-alias`
 6. **ClientTrafficPolicy scope**: ClientTrafficPolicy attaches to the Gateway itself, not individual routes, so settings affect all routes through that Gateway
@@ -1265,7 +1656,7 @@ global:
 ### HTTPRoutes not being created
 
 **Check**:
-- Both `global.gatewayAPI.enabled` and `global.ingress.enabled` must be `true`
+- `global.gatewayAPI.enabled` is `true`; `global.ingress.enabled` may be `false`
 - At least one ingress object must be defined in `ingress.objects`
 - Parent Gateway resource exists: `kubectl get gateway -A`
 

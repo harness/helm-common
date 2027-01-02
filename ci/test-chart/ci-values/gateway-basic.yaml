@@ -16,21 +16,27 @@ global:
 
 ingress:
   objects:
+    # api-routes: no backend.service.port set on the path, so the HTTPRoute
+    # backendRef.port falls back to the chart's Service port (service.port: 8080).
     - name: api-routes
       paths:
         - path: /api(/|$)(.*)
           backend:
             service:
               name: test-service
-              port: 8080
 
+    # worker-routes: uses a per-object gatewayAPI.backend.service.port override (9090)
+    # to front a service whose Service port differs from the chart default.
     - name: worker-routes
+      gatewayAPI:
+        backend:
+          service:
+            port: 9090
       paths:
         - path: /worker/.*
           backend:
             service:
               name: worker-service
-              port: 9090
 
 service:
   port: 8080

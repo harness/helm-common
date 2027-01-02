@@ -1,27 +1,38 @@
 {{/*
 BackendTrafficPolicy template for Envoy Gateway
-Handles timeouts, connection settings, protocol, load balancing, and retries
+Handles timeouts, connection settings, protocol, load balancing, retries, and all Envoy Gateway BackendTrafficPolicy fields
 
 USAGE:
 {{- include "harnesscommon.v2.renderBackendTrafficPolicy" (dict "ctx" $) }}
 
 Supports hybrid approach (Option C):
-- Shared global policies that target multiple HTTPRoutes
+- Shared global policies that target multiple HTTPRoutes / GRPCRoutes
 - Per-route override policies when needed
+
+Applies to both `ingress.objects` (HTTPRoute) and `ingress.grpcRoutes` (GRPCRoute).
+GRPCRoute has no timeout/retry fields of its own, so a BackendTrafficPolicy is the
+only way to change those for a gRPC backend.
+
+All Envoy Gateway BackendTrafficPolicy spec fields are supported via passthrough.
+See https://gateway.envoyproxy.io/docs/api/extension_types#backendtrafficpolicy for full API reference.
 */}}
 {{- define "harnesscommon.v2.renderBackendTrafficPolicy" }}
 {{- $ := .ctx }}
-{{- $ingress := $.Values.ingress }}
+{{- $ingress := $.Values.ingress | default dict }}
 {{- if .ingress -}}
     {{- $ingress = .ingress }}
 {{- end }}
-{{- if and (dig "gatewayAPI" "enabled" false $.Values.global) (dig "ingress" "enabled" false $.Values.global) -}}
+{{- if dig "gatewayAPI" "enabled" false $.Values.global -}}
 
 {{- $globalBackendPolicy := dig "policies" "backendTraffic" dict $.Values.global.gatewayAPI }}
 {{- $hasGlobalPolicy := and $globalBackendPolicy (dig "enabled" false $globalBackendPolicy) }}
 
-{{- /* Collect routes that need shared policy vs per-route policy */}}
+{{- /* Collect routes that need shared policy vs per-route policy.
+       $sharedPolicyRoutes keeps the pre-existing HTTPRoute-only list shape so the
+       shared policy output stays byte-identical for charts that only use objects.
+       $perRouteOverrides maps route name -> {kind, policy}. */}}
 {{- $sharedPolicyRoutes := list }}
+{{- $sharedGRPCPolicyRoutes := list }}
 {{- $perRouteOverrides := dict }}
 
 {{- range $index, $object := $ingress.objects }}
@@ -30,15 +41,29 @@ Supports hybrid approach (Option C):
 
   {{- if $perRoutePolicy }}
     {{- /* This route has an override */}}
-    {{- $_ := set $perRouteOverrides $routeName $perRoutePolicy }}
+    {{- $_ := set $perRouteOverrides $routeName (dict "kind" "HTTPRoute" "policy" $perRoutePolicy) }}
   {{- else if $hasGlobalPolicy }}
     {{- /* This route uses shared global policy */}}
     {{- $sharedPolicyRoutes = append $sharedPolicyRoutes $routeName }}
   {{- end }}
 {{- end }}
 
-{{- /* Generate shared global BackendTrafficPolicy if any routes use it */}}
-{{- if and $hasGlobalPolicy (gt (len $sharedPolicyRoutes) 0) }}
+{{- /* Same for GRPCRoutes. gRPC routes are collected separately so they can be
+       emitted with kind: GRPCRoute in targetRefs. */}}
+{{- if and (dig "gatewayAPI" "enabled" false $.Values.global) (dig "ingress" "enabled" false $.Values.global) }}
+  {{- range $index, $route := (dig "grpcRoutes" list $ingress) }}
+    {{- $routeName := dig "name" ((cat (coalesce $ingress.name $.Values.nameOverride $.Chart.Name | trunc 63 | trimSuffix "-") "-grpc-" $index) | nospace) $route }}
+    {{- $perRoutePolicy := dig "gatewayAPI" "backendTraffic" dict $route }}
+    {{- if $perRoutePolicy }}
+      {{- $_ := set $perRouteOverrides $routeName (dict "kind" "GRPCRoute" "policy" $perRoutePolicy) }}
+    {{- else if $hasGlobalPolicy }}
+      {{- $sharedGRPCPolicyRoutes = append $sharedGRPCPolicyRoutes $routeName }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+
+{{- /* Generate shared global BackendTrafficPolicy if any route uses it */}}
+{{- if and $hasGlobalPolicy (or (gt (len $sharedPolicyRoutes) 0) (gt (len $sharedGRPCPolicyRoutes) 0)) }}
 ---
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: BackendTrafficPolicy
@@ -60,53 +85,18 @@ spec:
       kind: HTTPRoute
       name: {{ $routeName }}
     {{- end }}
-  {{- if or $globalBackendPolicy.timeout $globalBackendPolicy.connection $globalBackendPolicy.protocol $globalBackendPolicy.loadBalancer $globalBackendPolicy.retry }}
-  {{- if $globalBackendPolicy.timeout }}
-  timeout:
-    {{- if $globalBackendPolicy.timeout.http }}
-    http:
-      {{- if $globalBackendPolicy.timeout.http.requestTimeout }}
-      requestTimeout: {{ $globalBackendPolicy.timeout.http.requestTimeout }}
-      {{- end }}
-      {{- if $globalBackendPolicy.timeout.http.connectionIdleTimeout }}
-      connectionIdleTimeout: {{ $globalBackendPolicy.timeout.http.connectionIdleTimeout }}
-      {{- end }}
+    {{- range $routeName := $sharedGRPCPolicyRoutes }}
+    - group: gateway.networking.k8s.io
+      kind: GRPCRoute
+      name: {{ $routeName }}
     {{- end }}
-    {{- if $globalBackendPolicy.timeout.tcp }}
-    tcp:
-      {{- if $globalBackendPolicy.timeout.tcp.connectTimeout }}
-      connectTimeout: {{ $globalBackendPolicy.timeout.tcp.connectTimeout }}
-      {{- end }}
-    {{- end }}
-  {{- end }}
-  {{- if $globalBackendPolicy.connection }}
-  connection:
-    {{- if $globalBackendPolicy.connection.bufferLimit }}
-    bufferLimit: {{ $globalBackendPolicy.connection.bufferLimit }}
-    {{- end }}
-  {{- end }}
-  {{- if $globalBackendPolicy.protocol }}
-  protocol: {{ $globalBackendPolicy.protocol }}
-  {{- end }}
-  {{- $globalLoadBalancerType := dig "loadBalancer" "type" "" $globalBackendPolicy }}
-  {{- if $globalLoadBalancerType }}
-  loadBalancer:
-    type: {{ $globalLoadBalancerType }}
-  {{- end }}
-  {{- $globalRetryNumRetries := dig "retry" "numRetries" 0 $globalBackendPolicy }}
-  {{- if gt ($globalRetryNumRetries | int) 0 }}
-  retry:
-    numRetries: {{ $globalRetryNumRetries | int }}
-    {{- $globalRetryTimeout := dig "retry" "perRetryTimeout" "" $globalBackendPolicy }}
-    {{- if $globalRetryTimeout }}
-    perRetryTimeout: {{ $globalRetryTimeout }}
-    {{- end }}
-  {{- end }}
+  {{- if $globalBackendPolicy }}
+  {{- toYaml $globalBackendPolicy | nindent 2 }}
   {{- end }}
 {{- end }}
 
 {{- /* Generate per-route override BackendTrafficPolicy resources */}}
-{{- range $routeName, $policy := $perRouteOverrides }}
+{{- range $routeName, $override := $perRouteOverrides }}
 ---
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: BackendTrafficPolicy
@@ -125,52 +115,12 @@ metadata:
 spec:
   targetRefs:
     - group: gateway.networking.k8s.io
-      kind: HTTPRoute
+      kind: {{ $override.kind }}
       name: {{ $routeName }}
-  {{- if or $policy.timeout $policy.connection $policy.protocol $policy.loadBalancer $policy.retry }}
-  {{- if $policy.timeout }}
-  timeout:
-    {{- if $policy.timeout.http }}
-    http:
-      {{- if $policy.timeout.http.requestTimeout }}
-      requestTimeout: {{ $policy.timeout.http.requestTimeout }}
-      {{- end }}
-      {{- if $policy.timeout.http.connectionIdleTimeout }}
-      connectionIdleTimeout: {{ $policy.timeout.http.connectionIdleTimeout }}
-      {{- end }}
-    {{- end }}
-    {{- if $policy.timeout.tcp }}
-    tcp:
-      {{- if $policy.timeout.tcp.connectTimeout }}
-      connectTimeout: {{ $policy.timeout.tcp.connectTimeout }}
-      {{- end }}
-    {{- end }}
-  {{- end }}
-  {{- if $policy.connection }}
-  connection:
-    {{- if $policy.connection.bufferLimit }}
-    bufferLimit: {{ $policy.connection.bufferLimit }}
-    {{- end }}
-  {{- end }}
-  {{- if $policy.protocol }}
-  protocol: {{ $policy.protocol }}
-  {{- end }}
-  {{- $loadBalancerType := dig "loadBalancer" "type" "" $policy }}
-  {{- if $loadBalancerType }}
-  loadBalancer:
-    type: {{ $loadBalancerType }}
-  {{- end }}
-  {{- $retryNumRetries := dig "retry" "numRetries" 0 $policy }}
-  {{- if gt ($retryNumRetries | int) 0 }}
-  retry:
-    numRetries: {{ $retryNumRetries | int }}
-    {{- $retryTimeout := dig "retry" "perRetryTimeout" "" $policy }}
-    {{- if $retryTimeout }}
-    perRetryTimeout: {{ $retryTimeout }}
-    {{- end }}
-  {{- end }}
+  {{- if $override.policy }}
+  {{- toYaml $override.policy | nindent 2 }}
   {{- end }}
 {{- end }}
 
-{{- end }} {{/* if gateway / ingress enabled */}}
+{{- end }} {{/* if gateway enabled */}}
 {{- end }} {{/* define */}}

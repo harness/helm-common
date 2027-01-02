@@ -59,6 +59,28 @@ Example:
 {{- end }}
 
 {{/*
+Returns secrets.smpSharedKubernetesSecrets as a JSON list only when global.sharedSecrets.enabled
+is true, otherwise "[]".
+
+USAGE:
+{{ include "harnesscommon.secrets.smpSharedKubernetesSecrets" (dict "ctx" $) | fromJsonArray }}
+*/}}
+{{- define "harnesscommon.secrets.smpSharedKubernetesSecrets" }}
+  {{- $ := .ctx }}
+  {{- $enabled := false }}
+  {{- if kindIs "map" $.Values.global }}
+    {{- if kindIs "map" $.Values.global.sharedSecrets }}
+      {{- $enabled = $.Values.global.sharedSecrets.enabled }}
+    {{- end }}
+  {{- end }}
+  {{- if eq (toString $enabled) "true" }}
+    {{- toJson (default list $.Values.secrets.smpSharedKubernetesSecrets) }}
+  {{- else }}
+    {{- print "[]" }}
+  {{- end }}
+{{- end }}
+
+{{/*
 Generate ESO global Secret Context Identifier
 
 Generates Identifier following the format: <ctx-identifier>-ext-secret
@@ -188,13 +210,45 @@ USAGE:
 {{- end }}
 
 {{/*
+Resolves the apiVersion for ExternalSecret resources. Opt-in: defaults to v1beta1.
+
+Precedence (first set wins):
+  1. secretsCtx.secretManagement.externalSecretsApiVersion  (per chart / per DB secrets block)
+  2. global.externalSecrets.apiVersion                      (shared with subcharts; needs ctx)
+  3. v1beta1
+Allowed: v1beta1, v1
+
+USAGE:
+{{ include "harnesscommon.secrets.esoApiVersion" (dict "ctx" $ "secretsCtx" .Values.secrets) }}
+*/}}
+{{- define "harnesscommon.secrets.esoApiVersion" -}}
+{{- $version := "" -}}
+{{- if and (kindIs "map" .secretsCtx) (kindIs "map" .secretsCtx.secretManagement) -}}
+  {{- $version = default "" .secretsCtx.secretManagement.externalSecretsApiVersion -}}
+{{- end -}}
+{{- if and (not $version) .ctx -}}
+  {{- if and (kindIs "map" .ctx.Values.global) (kindIs "map" .ctx.Values.global.externalSecrets) -}}
+    {{- $version = default "" .ctx.Values.global.externalSecrets.apiVersion -}}
+  {{- end -}}
+{{- end -}}
+{{- $version = default "v1beta1" $version -}}
+{{- if not (has $version (list "v1beta1" "v1")) -}}
+  {{- fail (printf "Invalid ExternalSecret apiVersion %q: must be one of v1beta1, v1" $version) -}}
+{{- end -}}
+{{- printf "external-secrets.io/%s" $version -}}
+{{- end -}}
+
+{{/*
 Generates ESO External Secret CRD
 
 USAGE:
 {{ include "harnesscommon.secrets.generateExternalSecret" (dict "ctx" . "secretsCtx" .Values.secrets "secretIdentifier" "local") }}
+
+"ctx" is optional, but required for the global.externalSecrets.apiVersion opt-in to take effect.
 */}}
 {{- define "harnesscommon.secrets.generateExternalSecret" }}
 {{- $ := .ctx }}
+{{- $secretsCtx := .secretsCtx }}
 {{- $secretNamePrefix := .secretNamePrefix }}
 {{- if and .secretsCtx .secretsCtx.secretManagement .secretsCtx.secretManagement.externalSecretsOperator }}
     {{- with .secretsCtx.secretManagement.externalSecretsOperator }}
@@ -204,7 +258,7 @@ USAGE:
             {{- if gt $esoSecretIdx 0 }}
 {{ printf "\n---"  }}
             {{- end }}
-apiVersion: external-secrets.io/v1beta1
+apiVersion: {{ include "harnesscommon.secrets.esoApiVersion" (dict "ctx" $ "secretsCtx" $secretsCtx) }}
 kind: ExternalSecret
 metadata:
   name: {{ $esoSecretName }}
@@ -274,6 +328,10 @@ USAGE:
 {{- range $ind := .ctx.Values.secrets.kubernetesSecrets }}
     {{- $kubernetesSecretsList = merge $kubernetesSecretsList $ind.keys }}
 {{- end}}
+{{- $smpSharedKubernetesSecretsList := dict }}
+{{- range $ind := (include "harnesscommon.secrets.smpSharedKubernetesSecrets" (dict "ctx" $) | fromJsonArray) }}
+    {{- $smpSharedKubernetesSecretsList = merge $smpSharedKubernetesSecretsList $ind.keys }}
+{{- end}}
 {{- $ESOSecretsList := dict }}
 {{- range $ind := .ctx.Values.secrets.secretManagement.externalSecretsOperator }}
     {{- $ESOSecretsList = merge $ESOSecretsList $ind.remoteKeys }}
@@ -286,7 +344,7 @@ USAGE:
 {{- end}}
 {{- $defaultSecretName := dig "defaultSecretName" $.Chart.Name $.Values.secrets }}
 {{- $conditionsList := .ctx.Values.secrets }}
-{{- $mergedSecretKeys := keys $defaultSecretList $kubernetesSecretsList $ESOSecretsList | uniq }}
+{{- $mergedSecretKeys := keys $defaultSecretList $kubernetesSecretsList $smpSharedKubernetesSecretsList $ESOSecretsList | uniq | sortAlpha }}
 {{- range $key := $mergedSecretKeys }}
     {{- if not (has $key $fileSecretMap) }}
     {{- $diggedCondition := dig "conditions" $key "NOTFOUND" $conditionsList }}
@@ -313,7 +371,7 @@ USAGE:
 {{- $keys := $indexvalue.keys }}
 {{- $defaultSecretList := list }}
 {{- $extKubernetesSecretsList := list }}
-{{- $extKubernetesSecretCtxs := list ($.Values.secrets.kubernetesSecrets) }}
+{{- $extKubernetesSecretCtxs := list (include "harnesscommon.secrets.smpSharedKubernetesSecrets" (dict "ctx" $) | fromJsonArray) ($.Values.secrets.kubernetesSecrets) }}
 {{- $extKubernetesSecretsMap := list }}
 {{- $esoSecretsList := list }}
 {{- $esoSecretCtxs := list (dict "secretCtx" $.Values.secrets.secretManagement.externalSecretsOperator) }}

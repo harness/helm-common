@@ -37,6 +37,14 @@ global:
     enabled: false
   istio:
     enabled: false
+    gatewayAPI:
+      enabled: false
+      parentRef:
+        name: ""
+        namespace: ""
+        sectionName: ""
+        port:
+      httpRoute: {}
     virtualService:
       hosts: []
       gateways: []

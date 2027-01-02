@@ -4,8 +4,9 @@ USAGE:
 or
 {{- include "harnesscommon.v1.renderIngress" (dict "ingress" .Values.other.ingress "ctx" $) }}
 
-When global.gatewayAPI.enabled is true, this template also renders Gateway API
-resources (HTTPRoute, BackendTrafficPolicy, ClientTrafficPolicy, SecurityPolicy).
+This helper controls the two resource families independently:
+- global.ingress.enabled renders Kubernetes Ingress resources.
+- global.gatewayAPI.enabled renders Gateway API routes and policies.
 */}}
 {{- define "harnesscommon.v1.renderIngress" }}
 {{- $ := .ctx }}
@@ -15,9 +16,12 @@ resources (HTTPRoute, BackendTrafficPolicy, ClientTrafficPolicy, SecurityPolicy)
 {{- end }}
 {{- if $.Values.global.ingress.enabled -}}
 {{- range $index, $object := $ingress.objects }}
+{{- if eq (include "harnesscommon.utils.evalWhen" (dict "ctx" $ "when" (dig "when" dict $object)) | trim) "true" }}
 {{- $resolvedHosts := list }}
+{{- if not (dig "excludeGlobalHosts" false $ingress) }}
 {{- range $.Values.global.ingress.hosts }}
   {{- $resolvedHosts = append $resolvedHosts . }}
+{{- end }}
 {{- end }}
 {{- range (default list $.Values.global.ingress.compatibilityHosts) }}
   {{- if not (has . $resolvedHosts) }}
@@ -59,7 +63,9 @@ metadata:
         {{- end }}
     {{- end }}
 spec:
+  {{- if $.Values.global.ingress.className }}
   ingressClassName: {{ $.Values.global.ingress.className | quote }}
+  {{- end }}
   rules:
     {{- if $.Values.global.ingress.disableHostInIngress }}
     - http:
@@ -104,6 +110,7 @@ spec:
       secretName: {{ $.Values.global.ingress.tls.secretName }}
   {{- end }}
 ---
+{{- end }}
 {{- end }}
 {{- end }}
 {{- if and (hasKey .ctx.Values.global "gatewayAPI") (dig "gatewayAPI" "enabled" false .ctx.Values.global) }}

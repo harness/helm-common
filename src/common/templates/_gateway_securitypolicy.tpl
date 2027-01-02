@@ -11,11 +11,11 @@ Supports hybrid approach (Option C):
 */}}
 {{- define "harnesscommon.v2.renderSecurityPolicy" }}
 {{- $ := .ctx }}
-{{- $ingress := $.Values.ingress }}
+{{- $ingress := $.Values.ingress | default dict }}
 {{- if .ingress -}}
     {{- $ingress = .ingress }}
 {{- end }}
-{{- if and (dig "gatewayAPI" "enabled" false $.Values.global) (dig "ingress" "enabled" false $.Values.global) -}}
+{{- if dig "gatewayAPI" "enabled" false $.Values.global -}}
 
 {{- $globalSecurityPolicy := dig "policies" "security" dict $.Values.global.gatewayAPI }}
 {{- $hasGlobalPolicy := and $globalSecurityPolicy (dig "enabled" false $globalSecurityPolicy) }}
@@ -198,5 +198,5 @@ spec:
   {{- end }}
 {{- end }}
 
-{{- end }} {{/* if gateway / ingress enabled */}}
+{{- end }} {{/* if gateway enabled */}}
 {{- end }} {{/* define */}}

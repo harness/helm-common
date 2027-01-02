@@ -1,6 +1,6 @@
 dependencies:
 - name: harness-common
   repository: file://../../src/common
-  version: 1.7.3
-digest: sha256:33b2acacca658f391cb53f5801f4078a4450151823b40fb1a25c703011aeede1
-generated: "2026-05-20T13:43:52.087403-06:00"
+  version: 1.11.1
+digest: sha256:a31a8fe194a9b58ecbd4a3d172fef357f749eea3c8342a36b93552c3937597a9
+generated: "2027-01-02T18:11:03.40956443Z"

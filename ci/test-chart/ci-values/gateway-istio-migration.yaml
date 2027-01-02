@@ -1,0 +1,36 @@
+# Istio migration guidance for annotations that require explicit configuration.
+global:
+  ingress:
+    enabled: false
+    hosts:
+      - api.example.com
+  gatewayAPI:
+    enabled: false
+  istio:
+    gatewayAPI:
+      enabled: true
+      parentRef:
+        name: istio-routing-gateway
+        namespace: gateway-system
+
+ingress:
+  objects:
+    - name: migration-route
+      annotations:
+        nginx.ingress.kubernetes.io/backend-protocol: HTTPS
+        nginx.ingress.kubernetes.io/server-alias: alias-one.example.com alias-two.example.com
+        nginx.ingress.kubernetes.io/upstream-vhost: backend.internal.example.com
+        nginx.ingress.kubernetes.io/whitelist-source-range: 10.0.0.0/8, 192.168.1.0/24
+        nginx.ingress.kubernetes.io/configuration-snippet: |
+          proxy_set_header X-Script-Name /api;
+        nginx.ingress.kubernetes.io/server-snippet: |
+          proxy_read_timeout 3600;
+      paths:
+        - path: /api(/|$)(.*)
+          backend:
+            service:
+              name: api-service
+              port: 8080
+
+service:
+  port: 8080

@@ -33,9 +33,6 @@ tests:
       - equal:
           path: spec.targetRefs[0].name
           value: test-gateway
-      - equal:
-          path: spec.targetRefs[0].namespace
-          value: gateway-system
 
   - it: ClientTrafficPolicy should have correct connection settings
     documentSelector:
@@ -45,15 +42,15 @@ tests:
       - equal:
           path: spec.connection.bufferLimit
           value: 100Mi
-      - equal:
-          path: spec.connection.connectionIdleTimeout
-          value: 300s
 
   - it: ClientTrafficPolicy should have correct timeout settings
     documentSelector:
       path: kind
       value: ClientTrafficPolicy
     asserts:
+      - equal:
+          path: spec.timeout.http.idleTimeout
+          value: 300s
       - equal:
           path: spec.timeout.http.requestReceivedTimeout
           value: 60s
@@ -66,3 +63,15 @@ tests:
       - equal:
           path: spec.http2.maxConcurrentStreams
           value: 1000
+
+  - it: ClientTrafficPolicy should have correct path settings
+    documentSelector:
+      path: kind
+      value: ClientTrafficPolicy
+    asserts:
+      - equal:
+          path: spec.path.disableMergeSlashes
+          value: true
+      - equal:
+          path: spec.path.escapedSlashesAction
+          value: KeepUnchanged
