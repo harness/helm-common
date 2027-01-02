@@ -286,6 +286,9 @@ spec:
       {{- if not (empty $remoteKey.property) }}
       property: {{ $remoteKey.property }}
       {{- end }}
+      {{- if not (empty $remoteKey.version) }}
+      version: {{ $remoteKey.version | quote }}
+      {{- end }}
     {{- end }}
   {{- end }}
           {{- end }}

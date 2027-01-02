@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.11.1] - 2027-01-02
+
+### Added
+- **Optional secret version pinning for ExternalSecrets**: `secrets.secretManagement.externalSecretsOperator[].remoteKeys.<name>.version` now renders as `spec.data[].remoteRef.version` when set. Values are quoted so numeric GSM versions remain strings; unset versions retain the existing provider-default behavior.
+
 ## [1.11.0] - 2026-12-28
 
 ### Added

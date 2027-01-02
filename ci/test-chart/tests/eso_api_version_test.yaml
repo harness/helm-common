@@ -1,4 +1,4 @@
-suite: ExternalSecret apiVersion is opt-in
+suite: ExternalSecret apiVersion and remoteRef versions
 templates:
   - eso-externalsecret-test.yaml
 release:
@@ -40,3 +40,26 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "Invalid ExternalSecret apiVersion"
+
+  - it: renders a pinned remoteRef version as a string
+    values:
+      - ../values.yaml
+      - ../ci-values/eso-api-version.yaml
+      - ../ci-values/eso-remote-ref-version.yaml
+    asserts:
+      - equal:
+          path: spec.data[0].remoteRef.version
+          value: "7"
+        documentIndex: 0
+      - notExists:
+          path: spec.data[0].remoteRef.version
+        documentIndex: 1
+
+  - it: omits remoteRef version when unset
+    asserts:
+      - notExists:
+          path: spec.data[0].remoteRef.version
+        documentIndex: 0
+      - notExists:
+          path: spec.data[0].remoteRef.version
+        documentIndex: 1
